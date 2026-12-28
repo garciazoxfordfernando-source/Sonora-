@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Sonora System</string>
+    <string name="video_player_title">Reproductor de vídeo</string>
+    <string name="video_library_subtitle">Motor multimedia independiente de Sonora</string>
+    <string name="add_video_action">Añadir vídeos</string>
+    <string name="empty_videos_title">Sin vídeos todavía</string>
+    <string name="empty_videos_desc">Añade vídeos desde el selector oficial de Android para clasificarlos y sincronizarlos con Sonora.</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "Sonora",
+  "description": "Reproductor de música local sin conexión con Material You, Media3, Room, cola editable, ecualizador y temporizador.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

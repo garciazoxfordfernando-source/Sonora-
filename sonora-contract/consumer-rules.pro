@@ -1,0 +1,2 @@
+-keep interface com.sonora.contract.** { *; }
+-keep class com.sonora.contract.** { *; }
