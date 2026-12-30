@@ -2,7 +2,9 @@ package com.sonora.musiclocal.data.repository
 
 import com.sonora.musiclocal.data.local.preferences.PreferencesDataStore
 import com.sonora.musiclocal.domain.model.EffectConfiguration
+import com.sonora.musiclocal.domain.model.Equalizer3DAnimationMode
 import com.sonora.musiclocal.domain.model.MusicalFeature
+import com.sonora.musiclocal.domain.model.VisualizerColorMode
 import com.sonora.musiclocal.domain.model.VisualizerEffect
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -95,6 +97,21 @@ class EffectConfigurationRepository @Inject constructor(
           ),
       )
     )
+  }
+
+  fun updateColorMode(effect: VisualizerEffect, colorMode: VisualizerColorMode) {
+    val current = getFor(effect)
+    if (current.colorMode == colorMode) return
+    updateConfiguration(current.copy(colorMode = colorMode))
+  }
+
+  fun updateEqualizer3DAnimationMode(
+    effect: VisualizerEffect,
+    mode: Equalizer3DAnimationMode,
+  ) {
+    val current = getFor(effect)
+    if (current.equalizer3DAnimationMode == mode) return
+    updateConfiguration(current.copy(equalizer3DAnimationMode = mode))
   }
 
   fun resetEffect(effect: VisualizerEffect) {

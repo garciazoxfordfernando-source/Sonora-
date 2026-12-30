@@ -10,6 +10,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import com.sonora.musiclocal.domain.model.EffectConfiguration
 import com.sonora.musiclocal.domain.model.MusicVisualizationSettings
+import com.sonora.musiclocal.domain.model.VisualizerColorMode
 import com.sonora.musiclocal.domain.model.VisualizerEffect
 import com.sonora.musiclocal.ui.util.ScreenShapeGeometry
 import kotlin.math.PI
@@ -90,19 +91,30 @@ object EffectRenderer {
     val impactTint = (engine.smImpact * 0.65f).coerceIn(0f, 1f)
     val melodyTint = (engine.smMelody * 0.55f).coerceIn(0f, 1f)
 
+    val isMusicalRainbow = config.colorMode == VisualizerColorMode.MUSICAL_RAINBOW
     val livePrimary =
-      if (syncEnabled) lerpArgb(primaryArgb, glowArgb, maxOf(impactTint * 0.7f, vocalTint * 0.5f))
-      else lerpArgb(primaryArgb, glowArgb, impactTint * 0.35f)
+      when {
+        isMusicalRainbow -> engine.rainbowPrimaryArgb
+        syncEnabled -> lerpArgb(primaryArgb, glowArgb, maxOf(impactTint * 0.7f, vocalTint * 0.5f))
+        else -> lerpArgb(primaryArgb, glowArgb, impactTint * 0.35f)
+      }
     val liveSecondary =
-      if (syncEnabled) lerpArgb(secondaryArgb, accentArgb, melodyTint)
-      else secondaryArgb
+      when {
+        isMusicalRainbow -> engine.rainbowSecondaryArgb
+        syncEnabled -> lerpArgb(secondaryArgb, accentArgb, melodyTint)
+        else -> secondaryArgb
+      }
     val liveAccent =
-      if (syncEnabled) lerpArgb(accentArgb, glowArgb, (engine.smHigh * 0.55f + vocalTint * 0.35f).coerceIn(0f, 1f))
-      else accentArgb
+      when {
+        isMusicalRainbow -> engine.rainbowAccentArgb
+        syncEnabled -> lerpArgb(accentArgb, glowArgb, (engine.smHigh * 0.55f + vocalTint * 0.35f).coerceIn(0f, 1f))
+        else -> accentArgb
+      }
+    val liveGlow = if (isMusicalRainbow) engine.rainbowGlowArgb else glowArgb
 
     // Build ONE continuous rounded contour following real hardware corners & system bars
     geometry.buildContinuousPerimeterPath(state.perimeterPath, state.rect, inset = 0f)
-    ensureGradient(state, geometry, livePrimary, liveSecondary, liveAccent, glowArgb)
+    ensureGradient(state, geometry, livePrimary, liveSecondary, liveAccent, liveGlow)
 
     // Optional ambient continuous background glow halo (controlled in Settings -> MUSIC VISUALIZATION)
     val reactiveLift =
@@ -150,7 +162,7 @@ object EffectRenderer {
     if (prev != null && p < 1f) {
       drawSpecificEffect(
         canvas, state, engine, geometry, pathLen, prev,
-        livePrimary, liveSecondary, liveAccent, glowArgb,
+        livePrimary, liveSecondary, liveAccent, liveGlow,
         alpha = coreAlpha * (1f - p),
         glowScale = glowScale,
         isPreview = isPreview,
@@ -159,7 +171,7 @@ object EffectRenderer {
       )
       drawSpecificEffect(
         canvas, state, engine, geometry, pathLen, engine.activeEffect,
-        livePrimary, liveSecondary, liveAccent, glowArgb,
+        livePrimary, liveSecondary, liveAccent, liveGlow,
         alpha = coreAlpha * p,
         glowScale = glowScale,
         isPreview = isPreview,
@@ -169,7 +181,7 @@ object EffectRenderer {
     } else {
       drawSpecificEffect(
         canvas, state, engine, geometry, pathLen, engine.activeEffect,
-        livePrimary, liveSecondary, liveAccent, glowArgb,
+        livePrimary, liveSecondary, liveAccent, liveGlow,
         alpha = coreAlpha,
         glowScale = glowScale,
         isPreview = isPreview,
@@ -889,8 +901,8 @@ object EffectRenderer {
     for (i in 0 until hCount) {
       val catPosB = engine.dynamicPillarBandCategoryPos(i, hCount, edgeSeed = 0)
       val catPosT = engine.dynamicPillarBandCategoryPos(i, hCount, edgeSeed = 1)
-      val eB = engine.dynamicPillarEnergy(i, hCount, edgeSeed = 0)
-      val eT = engine.dynamicPillarEnergy(i, hCount, edgeSeed = 1)
+      val eB = engine.pillarEnergyForMode(i, hCount, edgeSeed = 0)
+      val eT = engine.pillarEnergyForMode(i, hCount, edgeSeed = 1)
       val lumB = if (lightingOn) engine.lighting.luminanceForBandPosition(catPosB) else 0f
       val lumT = if (lightingOn) engine.lighting.luminanceForBandPosition(catPosT) else 0f
 
@@ -936,8 +948,8 @@ object EffectRenderer {
     for (i in 0 until vCount) {
       val catPosL = engine.dynamicPillarBandCategoryPos(i, vCount, edgeSeed = 2)
       val catPosR = engine.dynamicPillarBandCategoryPos(i, vCount, edgeSeed = 3)
-      val eL = engine.dynamicPillarEnergy(i, vCount, edgeSeed = 2)
-      val eR = engine.dynamicPillarEnergy(i, vCount, edgeSeed = 3)
+      val eL = engine.pillarEnergyForMode(i, vCount, edgeSeed = 2)
+      val eR = engine.pillarEnergyForMode(i, vCount, edgeSeed = 3)
       val lumL = if (lightingOn) engine.lighting.luminanceForBandPosition(catPosL) else 0f
       val lumR = if (lightingOn) engine.lighting.luminanceForBandPosition(catPosR) else 0f
 

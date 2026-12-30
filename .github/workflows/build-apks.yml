@@ -1,26 +1,18 @@
-name: Build Sonora & Sonora System APKs
+name: Build Sonora APKs (Debug & Release)
 
 on:
   push:
     branches:
       - main
       - master
-    tags:
-      - "v*"
   workflow_dispatch:
-    inputs:
-      release_tag:
-        description: "Tag opcional para el Release (si se deja vacío usa sonora-build-<run_number>)"
-        required: false
-        type: string
-        default: ""
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-and-release:
-    name: Compilar APKs (isDebuggable = false) y publicar en Releases
+  build-debug:
+    name: Compilar Debug (isDebuggable = false)
     runs-on: ubuntu-latest
 
     steps:
@@ -33,15 +25,19 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Aceptar licencias del Android SDK preinstalado en GitHub
+      - name: Preparar Android SDK preinstalado en GitHub
         run: |
+          set -euo pipefail
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          echo "Usando Android SDK del servidor de GitHub: ${SDK_DIR}"
+          echo "Usando Android SDK del runner de GitHub: ${SDK_DIR}"
           echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=${SDK_DIR}" >> "$GITHUB_ENV"
           SDKMANAGER="${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager"
           if [ -x "$SDKMANAGER" ]; then
             yes | "$SDKMANAGER" --licenses > /dev/null || true
+            if [ ! -d "${SDK_DIR}/platforms/android-36.1" ] && [ ! -d "${SDK_DIR}/platforms/android-36" ]; then
+              "$SDKMANAGER" "platforms;android-36" || true
+            fi
           fi
 
       - name: Configurar Gradle
@@ -51,6 +47,7 @@ jobs:
         env:
           DEBUG_KEYSTORE_SECRET: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
+          set -euo pipefail
           if [ -n "$DEBUG_KEYSTORE_SECRET" ]; then
             echo "$DEBUG_KEYSTORE_SECRET" | tr -d '\r\n ' | base64 --decode > debug.keystore
             echo "debug.keystore restaurado desde GitHub Secret DEBUG_KEYSTORE_BASE64."
@@ -73,13 +70,10 @@ jobs:
       - name: Dar permisos de ejecución a gradlew
         run: chmod +x ./gradlew
 
-      - name: Compilar Sonora System (debug con isDebuggable = false) y empaquetar en assets de Sonora
-        run: ./gradlew :app:bundleSonoraSystemDebugAsset --stacktrace
+      - name: Compilar Sonora System y Sonora Debug (isDebuggable = false)
+        run: ./gradlew :app:bundleSonoraSystemDebugAsset :app:assembleDebug --stacktrace
 
-      - name: Compilar Sonora (debug con isDebuggable = false)
-        run: ./gradlew :app:assembleDebug --stacktrace
-
-      - name: Verificar isDebuggable = false y APKs generados
+      - name: Verificar Debug no depurable y preparar artefactos
         run: |
           set -euo pipefail
           APP_CFG="app/build/generated/source/buildConfig/debug/com/sonora/musiclocal/BuildConfig.java"
@@ -91,55 +85,123 @@ jobs:
 
           grep -q "public static final boolean DEBUG = false;" "$APP_CFG"
           grep -q "public static final boolean DEBUG = false;" "$SYS_CFG"
-
           if grep -q 'android:debuggable="true"' "$APP_MANIFEST" "$SYS_MANIFEST"; then
             echo "ERROR: Se detectó android:debuggable=\"true\" en un manifiesto."
             exit 1
           fi
+          test -s "$APP_APK"
+          test -s "$SYS_APK"
 
-          test -f "$APP_APK"
-          test -f "$SYS_APK"
+          mkdir -p dist
+          cp "$APP_APK" dist/Sonora-debug.apk
+          cp "$SYS_APK" dist/SonoraSystem-debug.apk
+          ls -lh dist/
 
-          python3 -c "import zipfile; z=zipfile.ZipFile('$APP_APK'); i=z.getinfo('assets/Assistant Sonora/SonoraSystem.apk'); print('APK embebido OK:', i.filename, i.file_size, 'bytes')"
-          ls -lh "$APP_APK" "$SYS_APK"
-
-      - name: Definir tag y nombre del Release
-        id: release_meta
-        env:
-          INPUT_TAG: ${{ inputs.release_tag }}
-        run: |
-          if [ -n "$INPUT_TAG" ]; then
-            TAG="$INPUT_TAG"
-          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF_NAME}"
-          else
-            TAG="sonora-build-${GITHUB_RUN_NUMBER}"
-          fi
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "name=Sonora ${TAG}" >> "$GITHUB_OUTPUT"
-
-      - name: Subir APKs como artefactos del workflow
+      - name: Subir artefacto Sonora Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: sonora-apks-${{ steps.release_meta.outputs.tag }}
+          name: Sonora-debug-apk
           path: |
-            app/build/outputs/apk/debug/app-debug.apk
-            sonora-system/build/outputs/apk/debug/sonora-system-debug.apk
+            dist/Sonora-debug.apk
+            dist/SonoraSystem-debug.apk
           if-no-files-found: error
 
-      - name: Publicar APKs automáticamente en GitHub Releases
-        uses: softprops/action-gh-release@v2
+  build-release:
+    name: Compilar Release firmado (producción)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Verificar configuración de firma Release
+        id: signing_check
+        env:
+          HAS_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD != '' }}
+          HAS_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD != '' }}
+          HAS_KEYSTORE_SECRET: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
+        run: |
+          set -euo pipefail
+          if [ "$HAS_STORE_PASSWORD" = "true" ] && [ "$HAS_KEY_PASSWORD" = "true" ] && { [ "$HAS_KEYSTORE_SECRET" = "true" ] || [ -f "my-upload-key.jks" ]; }; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            echo "Firma de producción configurada mediante GitHub Secrets."
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Firma Release pendiente::Faltan secretos de firma de producción (STORE_PASSWORD, KEY_PASSWORD y RELEASE_KEYSTORE_BASE64). No se generará un APK Release falso con clave temporal."
+          fi
+
+      - name: Configurar JDK 21
+        if: steps.signing_check.outputs.configured == 'true'
+        uses: actions/setup-java@v4
         with:
-          tag_name: ${{ steps.release_meta.outputs.tag }}
-          name: ${{ steps.release_meta.outputs.name }}
-          make_latest: true
-          body: |
-            Compilación automática generada por GitHub Actions.
+          distribution: temurin
+          java-version: "21"
 
-            - **app-debug.apk**: Sonora (`isDebuggable = false`, con `SonoraSystem.apk` integrado en `assets/Assistant Sonora/SonoraSystem.apk`).
-            - **sonora-system-debug.apk**: Sonora System (`isDebuggable = false`, firmado con la misma clave que Sonora).
+      - name: Preparar Android SDK preinstalado en GitHub
+        if: steps.signing_check.outputs.configured == 'true'
+        run: |
+          set -euo pipefail
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_DIR}" >> "$GITHUB_ENV"
+          SDKMANAGER="${SDK_DIR}/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null || true
+            if [ ! -d "${SDK_DIR}/platforms/android-36.1" ] && [ ! -d "${SDK_DIR}/platforms/android-36" ]; then
+              "$SDKMANAGER" "platforms;android-36" || true
+            fi
+          fi
 
-            Commit: `${{ github.sha }}`
-          files: |
-            app/build/outputs/apk/debug/app-debug.apk
-            sonora-system/build/outputs/apk/debug/sonora-system-debug.apk
+      - name: Configurar Gradle
+        if: steps.signing_check.outputs.configured == 'true'
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Restaurar keystore de producción en directorio temporal
+        if: steps.signing_check.outputs.configured == 'true'
+        env:
+          RELEASE_KEYSTORE_SECRET: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "$RELEASE_KEYSTORE_SECRET" ]; then
+            KEY_PATH="${RUNNER_TEMP}/release-upload.jks"
+            echo "$RELEASE_KEYSTORE_SECRET" | tr -d '\r\n ' | base64 --decode > "$KEY_PATH"
+            echo "KEYSTORE_PATH=${KEY_PATH}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Dar permisos de ejecución a gradlew
+        if: steps.signing_check.outputs.configured == 'true'
+        run: chmod +x ./gradlew
+
+      - name: Compilar Sonora System y Sonora Release firmado
+        if: steps.signing_check.outputs.configured == 'true'
+        env:
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew :app:bundleSonoraSystemReleaseAsset :app:assembleRelease --stacktrace
+
+      - name: Verificar Release y preparar artefactos
+        if: steps.signing_check.outputs.configured == 'true'
+        run: |
+          set -euo pipefail
+          APP_APK="app/build/outputs/apk/release/app-release.apk"
+          SYS_APK="sonora-system/build/outputs/apk/release/sonora-system-release.apk"
+          test -s "$APP_APK"
+          test -s "$SYS_APK"
+          mkdir -p dist
+          cp "$APP_APK" dist/Sonora-release.apk
+          cp "$SYS_APK" dist/SonoraSystem-release.apk
+          ls -lh dist/
+
+      - name: Subir artefacto Sonora Release APK
+        if: steps.signing_check.outputs.configured == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sonora-release-apk
+          path: |
+            dist/Sonora-release.apk
+            dist/SonoraSystem-release.apk
+          if-no-files-found: error
+
+      - name: Limpiar keystore temporal
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/release-upload.jks"

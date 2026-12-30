@@ -438,6 +438,20 @@ class PlayerViewModel @Inject constructor(
     )
   }
 
+  fun updateEffectColorMode(
+    effect: VisualizerEffect,
+    colorMode: com.sonora.musiclocal.domain.model.VisualizerColorMode,
+  ) {
+    effectConfigurationRepository.updateColorMode(effect, colorMode)
+  }
+
+  fun updateEqualizer3DAnimationMode(
+    effect: VisualizerEffect,
+    mode: com.sonora.musiclocal.domain.model.Equalizer3DAnimationMode,
+  ) {
+    effectConfigurationRepository.updateEqualizer3DAnimationMode(effect, mode)
+  }
+
   fun resetEffectConfiguration(effect: VisualizerEffect) {
     effectConfigurationRepository.resetEffect(effect)
   }

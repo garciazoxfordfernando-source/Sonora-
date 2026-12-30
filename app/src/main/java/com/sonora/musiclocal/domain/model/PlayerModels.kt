@@ -131,8 +131,45 @@ enum class EffectFeaturePreset(
 }
 
 /**
- * Per-effect persistent configuration controlling which musical features influence the effect
- * and its visual tuning parameters.
+ * Shared chromatic mode applicable to all existing visualizers without creating duplicate effects
+ * or altering geometry/animation behavior.
+ */
+enum class VisualizerColorMode(
+  val label: String,
+  val subtitle: String,
+) {
+  ORIGINAL("Colores originales", "Paleta clásica del efecto o sincronizada"),
+  MUSICAL_RAINBOW("Arcoíris Musical", "Paleta limitada vinculada al análisis de audio");
+
+  companion object {
+    fun fromStorageKey(raw: String?): VisualizerColorMode {
+      if (raw.isNullOrBlank()) return ORIGINAL
+      return runCatching { valueOf(raw.trim()) }.getOrDefault(ORIGINAL)
+    }
+  }
+}
+
+/**
+ * Independent animation modes for the existing 3D Equalizer visualizer.
+ */
+enum class Equalizer3DAnimationMode(
+  val label: String,
+  val subtitle: String,
+) {
+  NORMAL("Normal", "Los pilares reaccionan directamente al audio"),
+  OCEAN_WAVE("Ola de mar", "Ondas continuas propagadas entre pilares");
+
+  companion object {
+    fun fromStorageKey(raw: String?): Equalizer3DAnimationMode {
+      if (raw.isNullOrBlank()) return NORMAL
+      return runCatching { valueOf(raw.trim()) }.getOrDefault(NORMAL)
+    }
+  }
+}
+
+/**
+ * Per-effect persistent configuration controlling which musical features influence the effect,
+ * its independent chromatic mode, 3D Equalizer animation mode, and visual tuning parameters.
  */
 data class EffectConfiguration(
   val effect: VisualizerEffect,
@@ -141,6 +178,8 @@ data class EffectConfiguration(
   val glowLevel: Float = DEFAULT_GLOW_LEVEL,
   val speedMultiplier: Float = DEFAULT_SPEED_MULTIPLIER,
   val verticalAnimationIntensity: Float = DEFAULT_VERTICAL_ANIMATION_INTENSITY,
+  val colorMode: VisualizerColorMode = VisualizerColorMode.ORIGINAL,
+  val equalizer3DAnimationMode: Equalizer3DAnimationMode = Equalizer3DAnimationMode.NORMAL,
 ) {
   val preset: EffectFeaturePreset
     get() = EffectFeaturePreset.detectFromFeatures(enabledFeatures)
@@ -151,7 +190,9 @@ data class EffectConfiguration(
         kotlin.math.abs(intensity - DEFAULT_INTENSITY) < 0.01f &&
         kotlin.math.abs(glowLevel - DEFAULT_GLOW_LEVEL) < 0.01f &&
         kotlin.math.abs(speedMultiplier - DEFAULT_SPEED_MULTIPLIER) < 0.01f &&
-        kotlin.math.abs(verticalAnimationIntensity - DEFAULT_VERTICAL_ANIMATION_INTENSITY) < 0.01f
+        kotlin.math.abs(verticalAnimationIntensity - DEFAULT_VERTICAL_ANIMATION_INTENSITY) < 0.01f &&
+        colorMode == VisualizerColorMode.ORIGINAL &&
+        equalizer3DAnimationMode == Equalizer3DAnimationMode.NORMAL
 
   fun isEnabled(feature: MusicalFeature): Boolean = feature in enabledFeatures
 
@@ -167,10 +208,11 @@ data class EffectConfiguration(
 
   fun serialize(): String {
     val featuresCsv = enabledFeatures.joinToString(",") { it.name }
-    return "v2|$featuresCsv|${"%.2f".format(java.util.Locale.US, intensity)}|" +
+    return "v3|$featuresCsv|${"%.2f".format(java.util.Locale.US, intensity)}|" +
       "${"%.2f".format(java.util.Locale.US, glowLevel)}|" +
       "${"%.2f".format(java.util.Locale.US, speedMultiplier)}|" +
-      "${"%.2f".format(java.util.Locale.US, verticalAnimationIntensity)}"
+      "${"%.2f".format(java.util.Locale.US, verticalAnimationIntensity)}|" +
+      "${colorMode.name}|${equalizer3DAnimationMode.name}"
   }
 
   companion object {
@@ -198,6 +240,8 @@ data class EffectConfiguration(
         glowLevel = DEFAULT_GLOW_LEVEL,
         speedMultiplier = DEFAULT_SPEED_MULTIPLIER,
         verticalAnimationIntensity = DEFAULT_VERTICAL_ANIMATION_INTENSITY,
+        colorMode = VisualizerColorMode.ORIGINAL,
+        equalizer3DAnimationMode = Equalizer3DAnimationMode.NORMAL,
       )
 
     fun deserialize(effect: VisualizerEffect, raw: String?): EffectConfiguration {
@@ -205,7 +249,9 @@ data class EffectConfiguration(
       return runCatching {
         val parts = raw.split("|")
         val version = parts[0]
-        if (parts.size < 5 || (version != "v1" && version != "v2")) return@runCatching defaultFor(effect)
+        if (parts.size < 5 || (version != "v1" && version != "v2" && version != "v3")) {
+          return@runCatching defaultFor(effect)
+        }
         val features =
           if (parts[1].isBlank()) {
             emptySet()
@@ -219,12 +265,24 @@ data class EffectConfiguration(
         val glow = parts[3].toFloatOrNull()?.coerceIn(MIN_GLOW_LEVEL, MAX_GLOW_LEVEL) ?: DEFAULT_GLOW_LEVEL
         val speed = parts[4].toFloatOrNull()?.coerceIn(MIN_SPEED_MULTIPLIER, MAX_SPEED_MULTIPLIER) ?: DEFAULT_SPEED_MULTIPLIER
         val vertical =
-          if (version == "v2" && parts.size >= 6) {
+          if ((version == "v2" || version == "v3") && parts.size >= 6) {
             parts[5].toFloatOrNull()?.takeIf { it.isFinite() }
               ?.coerceIn(MIN_VERTICAL_ANIMATION_INTENSITY, MAX_VERTICAL_ANIMATION_INTENSITY)
               ?: DEFAULT_VERTICAL_ANIMATION_INTENSITY
           } else {
             DEFAULT_VERTICAL_ANIMATION_INTENSITY
+          }
+        val colorMode =
+          if (version == "v3" && parts.size >= 7) {
+            VisualizerColorMode.fromStorageKey(parts[6])
+          } else {
+            VisualizerColorMode.ORIGINAL
+          }
+        val eq3dMode =
+          if (version == "v3" && parts.size >= 8) {
+            Equalizer3DAnimationMode.fromStorageKey(parts[7])
+          } else {
+            Equalizer3DAnimationMode.NORMAL
           }
         EffectConfiguration(
           effect = effect,
@@ -233,6 +291,8 @@ data class EffectConfiguration(
           glowLevel = glow,
           speedMultiplier = speed,
           verticalAnimationIntensity = vertical,
+          colorMode = colorMode,
+          equalizer3DAnimationMode = eq3dMode,
         )
       }.getOrDefault(defaultFor(effect))
     }

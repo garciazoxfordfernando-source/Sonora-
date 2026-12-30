@@ -1,11 +1,16 @@
 package com.sonora.musiclocal.ui.components
 
 import com.sonora.musiclocal.domain.model.EffectConfiguration
+import com.sonora.musiclocal.domain.model.Equalizer3DAnimationMode
 import com.sonora.musiclocal.domain.model.MusicVisualizationSettings
 import com.sonora.musiclocal.domain.model.ReactiveLightingState
 import com.sonora.musiclocal.domain.model.VisualizerEffect
 import com.sonora.musiclocal.player.analysis.MusicalFeatureState
 import com.sonora.musiclocal.player.analysis.ReactiveLightingEngine
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * Shared animation state driver used identically by:
@@ -83,10 +88,75 @@ class EffectAnimationEngine {
   private var lastImpactPeak: Float = 0f
   private var impactDirection: Float = 1f
 
+  // Audio-driven limited chromatic mode state ("Arcoíris Musical" — zero independent clock drift)
+  var musicalColorPosition: Float = 0f
+    private set
+  var rainbowPrimaryArgb: Int = MUSICAL_RAINBOW_PALETTE[0]
+    private set
+  var rainbowSecondaryArgb: Int = MUSICAL_RAINBOW_PALETTE[1]
+    private set
+  var rainbowAccentArgb: Int = MUSICAL_RAINBOW_PALETTE[2]
+    private set
+  var rainbowGlowArgb: Int = MUSICAL_RAINBOW_PALETTE[3]
+    private set
+
+  // Continuous audio-reactive ocean wave propagation state for 3D Equalizer ("Ola de mar")
+  private val oceanWaveBuffer = FloatArray(OCEAN_WAVE_SAMPLES)
+  private var oceanWaveHead: Int = 0
+  private var oceanWaveTimerSec: Float = 0f
+  var oceanWavePhase: Float = 0f
+    private set
+  var oceanWaveCrest: Float = 0f
+    private set
+  var oceanWaveChop: Float = 0f
+    private set
+  var oceanWaveBlend: Float = 0f
+    private set
+
   companion object {
     const val TRAIL_LAYERS = 4
     const val TRAIL_SAMPLES = 36
     const val PILLAR_GROUP_COUNT = 16
+    const val OCEAN_WAVE_SAMPLES = 24
+
+    /**
+     * Curated limited palette of 4 harmonious musical colors (indigo → violet → cyan → electric blue).
+     * Intentionally avoids a conventional full RGB spectrum rainbow.
+     */
+    val MUSICAL_RAINBOW_PALETTE: IntArray =
+      intArrayOf(
+        0xFF5B4BDB.toInt(), // Índigo armónico
+        0xFFB84DE8.toInt(), // Violeta magenta
+        0xFF28C6E8.toInt(), // Cian cristalino
+        0xFF4F8BFF.toInt(), // Azul eléctrico suave
+      )
+
+    fun sampleMusicalRainbowRgb(positionRaw: Float): Int {
+      val palette = MUSICAL_RAINBOW_PALETTE
+      val count = palette.size
+      val wrapped = ((positionRaw % 1f) + 1f) % 1f
+      val scaled = wrapped * count
+      val idx0 = scaled.toInt().coerceIn(0, count - 1)
+      val idx1 = (idx0 + 1) % count
+      val frac = (scaled - idx0).coerceIn(0f, 1f)
+      // Cosine ease for silky, flicker-free transitions between neighboring colors
+      val smooth = ((1.0 - cos(frac * PI)) * 0.5).toFloat()
+      return blendRgb(palette[idx0], palette[idx1], smooth)
+    }
+
+    fun blendRgb(a: Int, b: Int, tRaw: Float): Int {
+      val t = if (tRaw.isFinite()) tRaw.coerceIn(0f, 1f) else 0f
+      val rA = (a ushr 16) and 0xFF
+      val gA = (a ushr 8) and 0xFF
+      val bA = a and 0xFF
+      val rB = (b ushr 16) and 0xFF
+      val gB = (b ushr 8) and 0xFF
+      val bB = b and 0xFF
+      val r = (rA + (rB - rA) * t).roundToInt().coerceIn(0, 255)
+      val g = (gA + (gB - gA) * t).roundToInt().coerceIn(0, 255)
+      val bl = (bA + (bB - bA) * t).roundToInt().coerceIn(0, 255)
+      return (0xFF shl 24) or (r shl 16) or (g shl 8) or bl
+    }
   }
 
   /**
@@ -134,6 +204,50 @@ class EffectAnimationEngine {
     val denom = (smoothedBands.size - 1).coerceAtLeast(1).toFloat()
     val pos = bandIdx.toFloat() / denom
     return if (pos.isFinite()) pos.coerceIn(0f, 1f) else 0.5f
+  }
+
+  /**
+   * Computes a continuously propagating, audio-reactive wave energy for a 3D Equalizer pillar
+   * in **Ola de mar** mode. Combines a delayed sample from the live audio impulse ring buffer
+   * (real propagation between pillars) with harmonic swells scaled by audio intensity.
+   */
+  fun oceanWaveEnergy(pillarIndex: Int, pillarCount: Int, edgeSeed: Int = 0): Float {
+    val denom = (pillarCount - 1).coerceAtLeast(1).toFloat()
+    val normPos = (pillarIndex.toFloat() / denom).coerceIn(0f, 1f)
+
+    // Linearly interpolated delayed sample traveling along pillar indices
+    val maxDelay = (OCEAN_WAVE_SAMPLES - 2).toFloat()
+    val delay = (normPos * maxDelay * 0.72f + (edgeSeed * 1.4f)) % maxDelay
+    val idxFloor = delay.toInt()
+    val frac = delay - idxFloor
+    val slot0 = ((oceanWaveHead - idxFloor) % OCEAN_WAVE_SAMPLES + OCEAN_WAVE_SAMPLES) % OCEAN_WAVE_SAMPLES
+    val slot1 = ((slot0 - 1) % OCEAN_WAVE_SAMPLES + OCEAN_WAVE_SAMPLES) % OCEAN_WAVE_SAMPLES
+    val propagated = oceanWaveBuffer[slot0] * (1f - frac) + oceanWaveBuffer[slot1] * frac
+
+    // Smooth dual-harmonic ocean swell modulated strictly by acoustic energy
+    val swellWave =
+      sin((oceanWavePhase - normPos * (PI * 2.7) + edgeSeed * 0.9).toDouble()).toFloat() * 0.5f + 0.5f
+    val rippleWave =
+      sin((oceanWavePhase * 1.72 - normPos * (PI * 5.1) - edgeSeed * 0.65).toDouble()).toFloat() * 0.5f + 0.5f
+    val swell = swellWave * oceanWaveCrest
+    val ripple = rippleWave * oceanWaveChop
+    val direct = dynamicPillarEnergy(pillarIndex, pillarCount, edgeSeed)
+
+    val combined = propagated * 0.50f + swell * 0.34f + ripple * 0.18f + direct * 0.16f
+    return if (combined.isFinite()) combined.coerceIn(0f, 1f) else 0f
+  }
+
+  /**
+   * Returns pillar energy smoothly blended between **Normal** and **Ola de mar** modes
+   * so switching animation modes never causes sudden jumps or resets color state.
+   */
+  fun pillarEnergyForMode(pillarIndex: Int, pillarCount: Int, edgeSeed: Int = 0): Float {
+    val blend = oceanWaveBlend.coerceIn(0f, 1f)
+    if (blend <= 0.001f) return dynamicPillarEnergy(pillarIndex, pillarCount, edgeSeed)
+    if (blend >= 0.999f) return oceanWaveEnergy(pillarIndex, pillarCount, edgeSeed)
+    val normalE = dynamicPillarEnergy(pillarIndex, pillarCount, edgeSeed)
+    val waveE = oceanWaveEnergy(pillarIndex, pillarCount, edgeSeed)
+    return (normalE + (waveE - normalE) * blend).coerceIn(0f, 1f)
   }
 
   fun setEffect(next: VisualizerEffect, snapImmediately: Boolean = false) {
@@ -241,6 +355,67 @@ class EffectAnimationEngine {
       pillarSecondaryBoost = smoothDir(pillarSecondaryBoost, (smEnergy * 0.55f + smRhythm * 0.45f + smMelody * 0.35f).coerceIn(0f, 1f), dt * 10f, dt * 4.0f)
     } else {
       pillarSecondaryBoost = smoothDir(pillarSecondaryBoost, 0f, dt * 8f, dt * 4f)
+    }
+
+    // Advance smooth blend between 3D Equalizer Normal (0) and Ola de mar (1) independently of color
+    val targetWaveBlend =
+      if (config.equalizer3DAnimationMode == Equalizer3DAnimationMode.OCEAN_WAVE) 1f else 0f
+    oceanWaveBlend += (targetWaveBlend - oceanWaveBlend) * (dt * 4.5f).coerceIn(0.04f, 0.40f)
+    if (kotlin.math.abs(targetWaveBlend - oceanWaveBlend) < 0.002f) {
+      oceanWaveBlend = targetWaveBlend
+    }
+
+    // Advance audio-driven ocean wave propagation strictly from analyzed audio (no blind loop when silent)
+    if (effectivePlaying || isPreviewFallbackWhenPaused) {
+      val waveSpeed =
+        (smRhythm * 1.45f + smEnergy * 1.15f + smBass * 0.85f + smImpact * 0.70f) * speedScale
+      oceanWavePhase = (oceanWavePhase + dt * waveSpeed) % (PI * 20.0).toFloat()
+      val targetCrest =
+        (smBass * 0.42f + smOverall * 0.36f + smEnergy * 0.34f + smImpact * 0.36f).coerceIn(0f, 1f)
+      val targetChop =
+        (smMid * 0.38f + smHigh * 0.46f + smMelody * 0.34f + smVocals * 0.22f).coerceIn(0f, 1f)
+      oceanWaveCrest = smoothDir(oceanWaveCrest, targetCrest, dt * 10f, dt * 3.8f)
+      oceanWaveChop = smoothDir(oceanWaveChop, targetChop, dt * 12f, dt * 4.5f)
+    } else {
+      oceanWaveCrest = smoothDir(oceanWaveCrest, 0f, dt * 6f, dt * 3.2f)
+      oceanWaveChop = smoothDir(oceanWaveChop, 0f, dt * 6f, dt * 3.5f)
+    }
+
+    oceanWaveTimerSec += dt
+    if (oceanWaveTimerSec >= 0.022f) {
+      oceanWaveTimerSec = 0f
+      oceanWaveHead = (oceanWaveHead + 1) % OCEAN_WAVE_SAMPLES
+      val impulse =
+        if (effectivePlaying || isPreviewFallbackWhenPaused) {
+          (smBass * 0.40f + smImpact * 0.38f + smMid * 0.24f + smOverall * 0.24f + smEnergy * 0.18f)
+            .coerceIn(0f, 1f)
+        } else {
+          0f
+        }
+      oceanWaveBuffer[oceanWaveHead] = impulse
+    }
+
+    // Advance "Arcoíris Musical" palette strictly from audio features (freezes when silent/paused)
+    if (effectivePlaying || isPreviewFallbackWhenPaused) {
+      val audioDrive =
+        smBass * 0.20f + smMid * 0.22f + smHigh * 0.18f + smMelody * 0.30f +
+          smRhythm * 0.24f + smImpact * 0.38f + smTransition * 0.45f + smEnergy * 0.18f
+      if (audioDrive > 0.01f) {
+        musicalColorPosition =
+          ((musicalColorPosition + dt * audioDrive * 0.42f * speedScale) % 1f + 1f) % 1f
+      }
+      val pitchBias = (smMelodyPitch - 0.5f) * 0.16f
+      val targetPos = ((musicalColorPosition + pitchBias) % 1f + 1f) % 1f
+      val pTarget = sampleMusicalRainbowRgb(targetPos)
+      val sTarget = sampleMusicalRainbowRgb(targetPos + 0.24f)
+      val aTarget = sampleMusicalRainbowRgb(targetPos + 0.48f)
+      val gLift = (0.12f + smHigh * 0.20f + smImpact * 0.18f).coerceIn(0.10f, 0.44f)
+      val gTarget = blendRgb(sampleMusicalRainbowRgb(targetPos + 0.14f), 0xFFFFFFFF.toInt(), gLift)
+      val colorRate = (dt * (4.5f + smTransition * 4.0f)).coerceIn(0.03f, 0.26f)
+      rainbowPrimaryArgb = blendRgb(rainbowPrimaryArgb, pTarget, colorRate)
+      rainbowSecondaryArgb = blendRgb(rainbowSecondaryArgb, sTarget, colorRate)
+      rainbowAccentArgb = blendRgb(rainbowAccentArgb, aTarget, colorRate)
+      rainbowGlowArgb = blendRgb(rainbowGlowArgb, gTarget, colorRate)
     }
 
     val targetAlpha =

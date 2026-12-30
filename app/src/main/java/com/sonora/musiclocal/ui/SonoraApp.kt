@@ -705,6 +705,12 @@ fun SonoraApp(
           onUpdateTuning = { intensity, glow, speed, vertical ->
             playerViewModel.updateEffectTuning(targetEffect, intensity, glow, speed, vertical)
           },
+          onUpdateColorMode = { colorMode ->
+            playerViewModel.updateEffectColorMode(targetEffect, colorMode)
+          },
+          onUpdateEqualizer3DAnimationMode = { animMode ->
+            playerViewModel.updateEqualizer3DAnimationMode(targetEffect, animMode)
+          },
           onResetDefaults = {
             playerViewModel.resetEffectConfiguration(targetEffect)
           },

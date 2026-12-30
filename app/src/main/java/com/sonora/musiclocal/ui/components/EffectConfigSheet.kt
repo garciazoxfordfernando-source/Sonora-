@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -52,6 +53,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -63,8 +65,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.sonora.musiclocal.domain.model.EffectConfiguration
 import com.sonora.musiclocal.domain.model.EffectFeaturePreset
+import com.sonora.musiclocal.domain.model.Equalizer3DAnimationMode
 import com.sonora.musiclocal.domain.model.MusicVisualizationSettings
 import com.sonora.musiclocal.domain.model.MusicalFeature
+import com.sonora.musiclocal.domain.model.VisualizerColorMode
 import com.sonora.musiclocal.domain.model.VisualizerEffect
 import com.sonora.musiclocal.player.analysis.MusicalFeatureState
 import com.sonora.musiclocal.ui.util.EdgeVisualPalette
@@ -87,6 +91,8 @@ fun EffectConfigSheet(
   onToggleFeature: (MusicalFeature) -> Unit,
   onApplyPreset: (EffectFeaturePreset) -> Unit,
   onUpdateTuning: (intensity: Float?, glowLevel: Float?, speedMultiplier: Float?, verticalAnimationIntensity: Float?) -> Unit,
+  onUpdateColorMode: (VisualizerColorMode) -> Unit = {},
+  onUpdateEqualizer3DAnimationMode: (Equalizer3DAnimationMode) -> Unit = {},
   onResetDefaults: () -> Unit,
   onReadFeatures: (MusicalFeatureState) -> Unit,
   onDismiss: () -> Unit,
@@ -107,6 +113,8 @@ fun EffectConfigSheet(
       onToggleFeature = onToggleFeature,
       onApplyPreset = onApplyPreset,
       onUpdateTuning = onUpdateTuning,
+      onUpdateColorMode = onUpdateColorMode,
+      onUpdateEqualizer3DAnimationMode = onUpdateEqualizer3DAnimationMode,
       onResetDefaults = onResetDefaults,
       onReadFeatures = onReadFeatures,
       onDismiss = onDismiss,
@@ -126,6 +134,8 @@ fun EffectConfigSheetContent(
   onToggleFeature: (MusicalFeature) -> Unit,
   onApplyPreset: (EffectFeaturePreset) -> Unit,
   onUpdateTuning: (intensity: Float?, glowLevel: Float?, speedMultiplier: Float?, verticalAnimationIntensity: Float?) -> Unit,
+  onUpdateColorMode: (VisualizerColorMode) -> Unit = {},
+  onUpdateEqualizer3DAnimationMode: (Equalizer3DAnimationMode) -> Unit = {},
   onResetDefaults: () -> Unit,
   onReadFeatures: (MusicalFeatureState) -> Unit,
   onDismiss: () -> Unit,
@@ -265,6 +275,100 @@ fun EffectConfigSheetContent(
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+      }
+    }
+
+    // Independent chromatic mode selector (shared across all 12 visualizers)
+    Text(
+      text = "Modo de color",
+      style = MaterialTheme.typography.titleSmall,
+      fontWeight = FontWeight.Bold,
+      color = MaterialTheme.colorScheme.onSurface,
+    )
+    FlowRow(
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      VisualizerColorMode.entries.forEach { mode ->
+        val selected = config.colorMode == mode
+        FilterChip(
+          selected = selected,
+          onClick = { onUpdateColorMode(mode) },
+          label = {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              Text(
+                text = mode.label,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+              )
+              if (mode == VisualizerColorMode.MUSICAL_RAINBOW) {
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                  EffectAnimationEngine.MUSICAL_RAINBOW_PALETTE.forEach { argb ->
+                    Box(
+                      modifier =
+                        Modifier
+                          .size(8.dp)
+                          .clip(CircleShape)
+                          .background(Color(argb)),
+                    )
+                  }
+                }
+              }
+            }
+          },
+          leadingIcon =
+            if (selected) {
+              { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+            } else null,
+          colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+          ),
+          modifier = Modifier.heightIn(min = 48.dp).testTag("color_mode_chip_${mode.name.lowercase()}"),
+        )
+      }
+    }
+
+    // Independent animation mode selector exclusively for 3D Equalizer
+    if (effect == VisualizerEffect.EQUALIZER_3D) {
+      Text(
+        text = "Modo de animación",
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.onSurface,
+      )
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Equalizer3DAnimationMode.entries.forEach { mode ->
+          val selected = config.equalizer3DAnimationMode == mode
+          FilterChip(
+            selected = selected,
+            onClick = { onUpdateEqualizer3DAnimationMode(mode) },
+            label = {
+              Text(
+                text = mode.label,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+              )
+            },
+            leadingIcon =
+              if (selected) {
+                { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+              } else null,
+            colors = FilterChipDefaults.filterChipColors(
+              selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+              selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            ),
+            modifier = Modifier.heightIn(min = 48.dp).testTag("eq3d_anim_chip_${mode.name.lowercase()}"),
+          )
+        }
       }
     }
 

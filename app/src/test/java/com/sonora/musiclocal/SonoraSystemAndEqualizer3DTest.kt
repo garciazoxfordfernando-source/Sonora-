@@ -351,10 +351,12 @@ class SonoraSystemAndEqualizer3DTest {
       verticalAnimationIntensity = 0.25f,
     )
     val serialized = cfg.serialize()
-    assertTrue(serialized.startsWith("v2|"))
+    assertTrue(serialized.startsWith("v3|"))
     val restored = EffectConfiguration.deserialize(VisualizerEffect.EQUALIZER_3D, serialized)
     assertEquals(0.25f, restored.verticalAnimationIntensity, 0.01f)
     assertEquals(cfg.enabledFeatures, restored.enabledFeatures)
+    assertEquals(com.sonora.musiclocal.domain.model.VisualizerColorMode.ORIGINAL, restored.colorMode)
+    assertEquals(com.sonora.musiclocal.domain.model.Equalizer3DAnimationMode.NORMAL, restored.equalizer3DAnimationMode)
 
     val legacyV1 = EffectConfiguration.deserialize(
       VisualizerEffect.EQUALIZER_3D,
@@ -362,6 +364,16 @@ class SonoraSystemAndEqualizer3DTest {
     )
     assertEquals(1.0f, legacyV1.verticalAnimationIntensity, 0.01f)
     assertEquals(setOf(MusicalFeature.BASS, MusicalFeature.MID), legacyV1.enabledFeatures)
+    assertEquals(com.sonora.musiclocal.domain.model.VisualizerColorMode.ORIGINAL, legacyV1.colorMode)
+    assertEquals(com.sonora.musiclocal.domain.model.Equalizer3DAnimationMode.NORMAL, legacyV1.equalizer3DAnimationMode)
+
+    val legacyV2 = EffectConfiguration.deserialize(
+      VisualizerEffect.EQUALIZER_3D,
+      "v2|BASS,HIGH|1.10|0.65|1.20|0.40",
+    )
+    assertEquals(0.40f, legacyV2.verticalAnimationIntensity, 0.01f)
+    assertEquals(com.sonora.musiclocal.domain.model.VisualizerColorMode.ORIGINAL, legacyV2.colorMode)
+    assertEquals(com.sonora.musiclocal.domain.model.Equalizer3DAnimationMode.NORMAL, legacyV2.equalizer3DAnimationMode)
 
     val nanSafe = EffectConfiguration.deserialize(
       VisualizerEffect.EQUALIZER_3D,
