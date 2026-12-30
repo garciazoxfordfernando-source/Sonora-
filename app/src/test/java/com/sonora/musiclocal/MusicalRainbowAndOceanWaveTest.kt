@@ -23,6 +23,7 @@ import com.sonora.musiclocal.ui.components.EffectConfigSheetContent
 import com.sonora.musiclocal.ui.components.EffectRenderState
 import com.sonora.musiclocal.ui.components.EffectRenderer
 import com.sonora.musiclocal.ui.theme.SonoraTheme
+import com.sonora.musiclocal.ui.util.CoverPaletteExtractor
 import com.sonora.musiclocal.ui.util.EdgeVisualPalette
 import com.sonora.musiclocal.ui.util.ScreenShapeGeometry
 import org.junit.Assert.assertEquals
@@ -101,19 +102,46 @@ class MusicalRainbowAndOceanWaveTest {
   }
 
   @Test
-  fun `musical rainbow uses a limited 4-color harmonious palette without full spectrum`() {
-    val palette = EffectAnimationEngine.MUSICAL_RAINBOW_PALETTE
-    assertEquals(4, palette.size)
-    // Verify no pure red/yellow/lime-green full-spectrum colors exist in palette samples
+  fun `musical rainbow derives colors strictly from visual source without inventing foreign hues`() {
+    // 1) Warm red/orange artwork -> strictly warm gamut (never injects blue/violet)
+    val warmPixels = IntArray(400) { idx ->
+      if (idx % 2 == 0) Color.rgb(220, 48, 32) else Color.rgb(245, 130, 30)
+    }
+    val warmPalette = CoverPaletteExtractor.extractPaletteFromArgbPixels(warmPixels)
+    assertTrue(warmPalette.hasRealSource)
+    val warmSwatches = warmPalette.resolvedSwatches().map { android.graphics.Color.argb(255, (it.red * 255).toInt(), (it.green * 255).toInt(), (it.blue * 255).toInt()) }.toIntArray()
+    assertTrue(warmSwatches.size >= 2)
     for (step in 0..40) {
-      val pos = step / 40f
-      val rgb = EffectAnimationEngine.sampleMusicalRainbowRgb(pos)
+      val rgb = EffectAnimationEngine.sampleFromPalette(warmSwatches, warmSwatches.size, step / 40f)
+      val r = (rgb ushr 16) and 0xFF
+      val b = rgb and 0xFF
+      assertTrue("Warm cover sample must remain warm (r=$r b=$b)", r > b + 60)
+    }
+
+    // 2) Green/teal video frame -> strictly green/teal gamut
+    val tealPixels = IntArray(400) { idx ->
+      if (idx % 2 == 0) Color.rgb(25, 190, 120) else Color.rgb(20, 165, 185)
+    }
+    val tealPalette = CoverPaletteExtractor.extractPaletteFromArgbPixels(tealPixels)
+    assertTrue(tealPalette.hasRealSource)
+    val tealSwatches = tealPalette.resolvedSwatches().map { android.graphics.Color.argb(255, (it.red * 255).toInt(), (it.green * 255).toInt(), (it.blue * 255).toInt()) }.toIntArray()
+    for (step in 0..40) {
+      val rgb = EffectAnimationEngine.sampleFromPalette(tealSwatches, tealSwatches.size, step / 40f)
       val r = (rgb ushr 16) and 0xFF
       val g = (rgb ushr 8) and 0xFF
-      val b = rgb and 0xFF
-      // All sampled blends remain cool-to-violet harmonious (blue dominates over harsh red/yellow)
-      assertTrue("Sampled color at $pos should keep cohesive blue/violet harmony (r=$r g=$g b=$b)", b >= 200)
-      assertTrue("Sampled color at $pos should avoid harsh yellow/red spikes (r=$r g=$g b=$b)", !(r > 200 && g > 200))
+      assertTrue("Teal scene sample must remain green/teal (r=$r g=$g)", g > r + 50)
+    }
+
+    // 3) Monochrome artwork -> strictly neutral grayscale (zero fake slate/blue tint)
+    val monoPixels = IntArray(400) { idx ->
+      val v = if (idx % 2 == 0) 90 else 190
+      Color.rgb(v, v, v)
+    }
+    val monoPalette = CoverPaletteExtractor.extractPaletteFromArgbPixels(monoPixels)
+    assertTrue(monoPalette.hasRealSource)
+    for (c in monoPalette.resolvedSwatches()) {
+      assertTrue("Monochrome swatch must stay neutral (r=${c.red}, g=${c.green}, b=${c.blue})",
+        kotlin.math.abs(c.red - c.green) < 0.02f && kotlin.math.abs(c.green - c.blue) < 0.02f)
     }
   }
 
@@ -122,13 +150,23 @@ class MusicalRainbowAndOceanWaveTest {
     val engine = EffectAnimationEngine().apply {
       setEffect(VisualizerEffect.EQUALIZER_3D, snapImmediately = true)
     }
+    val sourcePalette = CoverPaletteExtractor.extractPaletteFromArgbPixels(
+      IntArray(400) { idx ->
+        when (idx % 3) {
+          0 -> Color.rgb(225, 40, 45)
+          1 -> Color.rgb(245, 165, 25)
+          else -> Color.rgb(200, 65, 120)
+        }
+      }
+    )
+    engine.setSourcePalette(sourcePalette)
     val rainbowCfg = EffectConfiguration.defaultFor(VisualizerEffect.EQUALIZER_3D).copy(
       colorMode = VisualizerColorMode.MUSICAL_RAINBOW,
     )
     val startPos = engine.musicalColorPosition
     val startColor = engine.rainbowPrimaryArgb
 
-    // Active audio advances color position and smoothly blends colors
+    // Active audio advances color position and smoothly blends real source colors
     repeat(30) {
       engine.step(0.016f, isPlaying = true, config = rainbowCfg, readRawFeatures = musicFeed, hasAudioSession = true)
     }
@@ -143,6 +181,20 @@ class MusicalRainbowAndOceanWaveTest {
     }
     assertEquals(activePos, engine.musicalColorPosition, 0.0001f)
     assertEquals(activeColor, engine.rainbowPrimaryArgb)
+
+    // Changing media source updates palette cleanly without resetting animation phase
+    val phaseBeforeSwap = engine.phaseTimeSec
+    val greenScene = CoverPaletteExtractor.extractPaletteFromArgbPixels(
+      IntArray(400) { idx -> if (idx % 2 == 0) Color.rgb(25, 195, 95) else Color.rgb(18, 150, 175) }
+    )
+    engine.setSourcePalette(greenScene)
+    repeat(60) {
+      engine.step(0.016f, isPlaying = true, config = rainbowCfg, readRawFeatures = musicFeed, hasAudioSession = true)
+    }
+    assertTrue(engine.phaseTimeSec > phaseBeforeSwap)
+    val gAfter = (engine.rainbowPrimaryArgb ushr 8) and 0xFF
+    val rAfter = (engine.rainbowPrimaryArgb ushr 16) and 0xFF
+    assertTrue("Expected smooth transition toward green/teal scene (r=$rAfter g=$gAfter)", gAfter > rAfter)
   }
 
   @Test

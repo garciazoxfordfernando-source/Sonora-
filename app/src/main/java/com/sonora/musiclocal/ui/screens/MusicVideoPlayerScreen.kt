@@ -106,6 +106,7 @@ fun MusicVideoPlayerScreen(
   selectedEffect: VisualizerEffect = VisualizerEffect.EQUALIZER_3D,
   onSelectEffect: (VisualizerEffect) -> Unit = {},
   onManualClassify: (VideoClassification) -> Unit = {},
+  isMusicalRainbowActive: Boolean = false,
   modifier: Modifier = Modifier,
 ) {
   BackHandler { onClose() }
@@ -134,10 +135,10 @@ fun MusicVideoPlayerScreen(
     }
   }
 
-  // Adaptive Video Color Sync sampling loop — zero work when OFF or paused or non-music video
+  // Adaptive Video Color Sync sampling loop — runs only for recognized playing music videos when Sync or Arcoíris Musical is ON
   val shouldSampleColors =
     settings.musicVideosEnabled &&
-      settings.videoColorSyncEnabled &&
+      (settings.videoColorSyncEnabled || isMusicalRainbowActive) &&
       video.isRecognizedMusicVideo &&
       playbackState.isPlaying
 

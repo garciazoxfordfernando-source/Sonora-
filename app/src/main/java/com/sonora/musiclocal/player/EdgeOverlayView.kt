@@ -9,6 +9,7 @@ import android.view.View
 import androidx.compose.ui.graphics.toArgb
 import com.sonora.musiclocal.domain.model.EffectConfiguration
 import com.sonora.musiclocal.domain.model.MusicVisualizationSettings
+import com.sonora.musiclocal.domain.model.VisualizerColorMode
 import com.sonora.musiclocal.domain.model.VisualizerEffect
 import com.sonora.musiclocal.player.analysis.MusicalFeatureState
 import com.sonora.musiclocal.ui.components.EffectAnimationEngine
@@ -76,10 +77,12 @@ class EdgeOverlayView(
 
   private fun resolveEffectiveTargetPalette(): EdgeVisualPalette =
     videoSyncPalette
-      ?: if (syncEnabled) lastCoverPalette else EdgeVisualPalette.defaultForEffect(currentEffect)
+      ?: if (syncEnabled || currentConfig.colorMode == VisualizerColorMode.MUSICAL_RAINBOW) lastCoverPalette
+      else EdgeVisualPalette.defaultForEffect(currentEffect)
 
   private fun applyTargetPalette(snapImmediately: Boolean) {
     val target = resolveEffectiveTargetPalette()
+    engine.setSourcePalette(target)
     copyPaletteTo(target, tgtPrimary, tgtSecondary, tgtAccent, tgtGlow)
     if (snapImmediately) {
       copyPaletteTo(target, curPrimary, curSecondary, curAccent, curGlow)
@@ -112,6 +115,7 @@ class EdgeOverlayView(
 
   fun setConfiguration(config: EffectConfiguration) {
     currentConfig = config
+    applyTargetPalette(snapImmediately = false)
     invalidate()
   }
 

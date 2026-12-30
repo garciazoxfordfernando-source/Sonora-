@@ -294,6 +294,18 @@ private fun SystemVideoPlayerScreen(
   var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
   var resumedFromMs by remember { mutableLongStateOf(0L) }
   val pixelBuffer = remember { IntArray(24 * 24) }
+  val hueWeight = remember { FloatArray(12) }
+  val hueR = remember { FloatArray(12) }
+  val hueG = remember { FloatArray(12) }
+  val hueB = remember { FloatArray(12) }
+  val reusableSampleBitmap = remember {
+    android.graphics.Bitmap.createBitmap(24, 24, android.graphics.Bitmap.Config.ARGB_8888)
+  }
+  androidx.compose.runtime.DisposableEffect(reusableSampleBitmap) {
+    onDispose {
+      if (!reusableSampleBitmap.isRecycled) reusableSampleBitmap.recycle()
+    }
+  }
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
   var isStarted by remember {
@@ -385,44 +397,97 @@ private fun SystemVideoPlayerScreen(
         onPersistContinuity(posMs, durMs, false)
       }
 
-      // Muestreo eficiente de color dominante cada ~750ms usando getPixels en bloque (cero asignaciones)
+      // Muestreo eficiente de colores reales predominantes de la escena cada ~750ms (cero asignaciones)
       colorTick++
       if (colorTick % 3 == 0) {
         val tv = textureViewRef
-        if (tv != null && tv.isAvailable) {
-          val bmp = runCatching { tv.getBitmap(24, 24) }.getOrNull()
+        if (tv != null && tv.isAvailable && !reusableSampleBitmap.isRecycled) {
+          val bmp = runCatching { tv.getBitmap(reusableSampleBitmap) }.getOrNull()
           if (bmp != null) {
             val w = bmp.width
             val h = bmp.height
             val count = w * h
             if (count <= pixelBuffer.size && count > 0) {
               bmp.getPixels(pixelBuffer, 0, w, 0, 0, w, h)
-              var rSum = 0L
-              var gSum = 0L
-              var bSum = 0L
+              hueWeight.fill(0f)
+              hueR.fill(0f)
+              hueG.fill(0f)
+              hueB.fill(0f)
+              var grayW = 0f
+              var grayR = 0f
+              var grayG = 0f
+              var grayB = 0f
               for (i in 0 until count) {
                 val p = pixelBuffer[i]
-                rSum += (p ushr 16) and 0xFF
-                gSum += (p ushr 8) and 0xFF
-                bSum += p and 0xFF
+                val r = (p ushr 16) and 0xFF
+                val g = (p ushr 8) and 0xFF
+                val b = p and 0xFF
+                val maxC = maxOf(r, maxOf(g, b))
+                val minC = minOf(r, minOf(g, b))
+                if (maxC < 18) continue
+                val delta = maxC - minC
+                val sat = if (maxC == 0) 0f else delta.toFloat() / maxC.toFloat()
+                if (sat < 0.14f) {
+                  grayW += 0.25f
+                  grayR += r * 0.25f
+                  grayG += g * 0.25f
+                  grayB += b * 0.25f
+                  continue
+                }
+                val hue =
+                  when {
+                    delta == 0 -> 0f
+                    maxC == r -> 60f * (((g - b).toFloat() / delta + 6f) % 6f)
+                    maxC == g -> 60f * (((b - r).toFloat() / delta) + 2f)
+                    else -> 60f * (((r - g).toFloat() / delta) + 4f)
+                  }
+                val bucket = ((hue / 360f) * 12f).toInt().coerceIn(0, 11)
+                val wgt = 0.35f + sat * sat * 2.2f
+                hueWeight[bucket] += wgt
+                hueR[bucket] += r * wgt
+                hueG[bucket] += g * wgt
+                hueB[bucket] += b * wgt
               }
-              val rAvg = (rSum / count).toInt()
-              val gAvg = (gSum / count).toInt()
-              val bAvg = (bSum / count).toInt()
-              val primary = AndroidColor.rgb(rAvg, gAvg, bAvg)
-              val secondary = AndroidColor.rgb(
-                (rAvg * 0.72 + 50).toInt().coerceIn(0, 255),
-                (gAvg * 0.72 + 40).toInt().coerceIn(0, 255),
-                (bAvg * 0.90 + 60).toInt().coerceIn(0, 255),
-              )
-              val accent = AndroidColor.rgb(
-                (rAvg * 0.55 + 95).toInt().coerceIn(0, 255),
-                (gAvg * 0.75 + 75).toInt().coerceIn(0, 255),
-                (bAvg * 0.95 + 45).toInt().coerceIn(0, 255),
-              )
-              SonoraSystemSessionBridge.publishPalette(primary, secondary, accent, accent)
+
+              var b1 = -1
+              var b2 = -1
+              var b3 = -1
+              for (k in 0 until 12) {
+                if (hueWeight[k] <= 0.01f) continue
+                if (b1 < 0 || hueWeight[k] > hueWeight[b1]) {
+                  b3 = b2; b2 = b1; b1 = k
+                } else if (b2 < 0 || hueWeight[k] > hueWeight[b2]) {
+                  b3 = b2; b2 = k
+                } else if (b3 < 0 || hueWeight[k] > hueWeight[b3]) {
+                  b3 = k
+                }
+              }
+
+              if (b1 >= 0) {
+                fun bucketRgb(idx: Int): Int {
+                  val wt = hueWeight[idx].coerceAtLeast(0.001f)
+                  return AndroidColor.rgb(
+                    (hueR[idx] / wt).toInt().coerceIn(0, 255),
+                    (hueG[idx] / wt).toInt().coerceIn(0, 255),
+                    (hueB[idx] / wt).toInt().coerceIn(0, 255),
+                  )
+                }
+                val primary = bucketRgb(b1)
+                val secondary = if (b2 >= 0 && hueWeight[b2] >= hueWeight[b1] * 0.12f) bucketRgb(b2) else primary
+                val accent = if (b3 >= 0 && hueWeight[b3] >= hueWeight[b1] * 0.08f) bucketRgb(b3) else secondary
+                SonoraSystemSessionBridge.publishPalette(primary, secondary, accent, primary)
+              } else if (grayW > 0.01f) {
+                val lum = ((grayR + grayG + grayB) / (3f * grayW)).toInt().coerceIn(28, 230)
+                val dark = (lum - 28).coerceIn(18, 210)
+                val light = (lum + 28).coerceIn(48, 240)
+                SonoraSystemSessionBridge.publishPalette(
+                  AndroidColor.rgb(lum, lum, lum),
+                  AndroidColor.rgb(dark, dark, dark),
+                  AndroidColor.rgb(light, light, light),
+                  AndroidColor.rgb(light, light, light),
+                )
+              }
             }
-            bmp.recycle()
           }
         }
       }

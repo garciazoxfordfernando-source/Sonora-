@@ -55,6 +55,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.sonora.musiclocal.domain.model.EffectConfiguration
 import com.sonora.musiclocal.domain.model.MusicVisualizationSettings
+import com.sonora.musiclocal.domain.model.VisualizerColorMode
 import com.sonora.musiclocal.domain.model.VisualizerEffect
 import com.sonora.musiclocal.player.analysis.MusicalFeatureState
 import com.sonora.musiclocal.ui.util.EdgeVisualPalette
@@ -200,7 +201,9 @@ fun EdgeMusicVisualizerOverlay(
     }
   }
 
-  val basePalette = if (syncEnabled) coverPalette else EdgeVisualPalette.defaultForEffect(effect)
+  val isRainbowMode = effectConfig.colorMode == VisualizerColorMode.MUSICAL_RAINBOW
+  val basePalette =
+    if (syncEnabled || isRainbowMode) coverPalette else EdgeVisualPalette.defaultForEffect(effect)
   val targetPalette = overridePalette ?: basePalette
   val colorTransitionDuration = if (overridePalette != null) 280 else 650
   val colorTransition = remember(colorTransitionDuration) {
@@ -219,9 +222,14 @@ fun EdgeMusicVisualizerOverlay(
   val latestLightingSettings by rememberUpdatedState(lightingSettings)
   val latestHasAudioSession by rememberUpdatedState(hasAudioSession)
   val latestPlaying by rememberUpdatedState(shouldAnimate)
+  val latestSourcePalette by rememberUpdatedState(targetPalette)
 
   LaunchedEffect(effect) {
     engine.setEffect(effect, snapImmediately = false)
+  }
+
+  LaunchedEffect(targetPalette) {
+    engine.setSourcePalette(targetPalette)
   }
 
   LaunchedEffect(shouldAnimate) {
@@ -256,6 +264,7 @@ fun EdgeMusicVisualizerOverlay(
           if (lastFrameNanos == 0L) 1f / 60f
           else ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
         lastFrameNanos = frameNanos
+        engine.setSourcePalette(latestSourcePalette)
         engine.step(
           dtSecRaw = dtSec,
           isPlaying = latestPlaying,

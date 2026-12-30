@@ -93,7 +93,8 @@ object EffectRenderer {
     val impactTint = (engine.smImpact * 0.65f).coerceIn(0f, 1f)
     val melodyTint = (engine.smMelody * 0.55f).coerceIn(0f, 1f)
 
-    val isMusicalRainbow = config.colorMode == VisualizerColorMode.MUSICAL_RAINBOW
+    val isMusicalRainbow =
+      config.colorMode == VisualizerColorMode.MUSICAL_RAINBOW && engine.sourceSwatchCount > 0
     val livePrimary =
       when {
         isMusicalRainbow -> engine.rainbowPrimaryArgb

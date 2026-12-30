@@ -146,6 +146,10 @@ fun EffectConfigSheetContent(
   val latestConfig by rememberUpdatedState(config)
   val latestLightingSettings by rememberUpdatedState(lightingSettings)
   val latestPlaying by rememberUpdatedState(isPlaying)
+  val isRainbowMode = config.colorMode == VisualizerColorMode.MUSICAL_RAINBOW
+  val effectivePalette =
+    if (syncEnabled || isRainbowMode) activePalette else EdgeVisualPalette.defaultForEffect(effect)
+  val latestSourcePalette by rememberUpdatedState(effectivePalette)
   val density = LocalDensity.current
 
   LaunchedEffect(effect) {
@@ -156,6 +160,7 @@ fun EffectConfigSheetContent(
           if (lastNanos == 0L) 1f / 60f
           else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
         lastNanos = nanos
+        engine.setSourcePalette(latestSourcePalette)
         engine.step(
           dtSecRaw = dt,
           isPlaying = latestPlaying,
@@ -170,8 +175,6 @@ fun EffectConfigSheetContent(
     }
   }
 
-  val effectivePalette =
-    if (syncEnabled) activePalette else EdgeVisualPalette.defaultForEffect(effect)
   val pArgb = effectivePalette.primary.toArgb()
   val sArgb = effectivePalette.secondary.toArgb()
   val aArgb = effectivePalette.accent.toArgb()
@@ -307,13 +310,13 @@ fun EffectConfigSheetContent(
               )
               if (mode == VisualizerColorMode.MUSICAL_RAINBOW) {
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                  EffectAnimationEngine.MUSICAL_RAINBOW_PALETTE.forEach { argb ->
+                  activePalette.resolvedSwatches().take(5).forEach { swatch ->
                     Box(
                       modifier =
                         Modifier
                           .size(8.dp)
                           .clip(CircleShape)
-                          .background(Color(argb)),
+                          .background(swatch),
                     )
                   }
                 }

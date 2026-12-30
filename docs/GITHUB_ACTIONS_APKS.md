@@ -11,12 +11,15 @@ El repositorio incluye **dos workflows complementarios**:
 - **Permisos:** `contents: read` a nivel global y `contents: write` **únicamente** en el job `publish-release`.
 - **Concurrencia:** `cancel-in-progress: false` para no perder lanzamientos si llegan varios pushes seguidos.
 - **Jobs:**
-  - `build-debug`: restaura `debug.keystore` (`DEBUG_KEYSTORE_BASE64` opcional → `debug.keystore.base64` del repo → `keytool`), ejecuta `./gradlew :app:bundleSonoraSystemDebugAsset :app:assembleDebug`, verifica `BuildConfig.DEBUG = false`, ausencia de `android:debuggable="true"` y presencia de `assets/Assistant Sonora/SonoraSystem.apk` dentro de `Sonora-debug.apk`, y guarda el artefacto `Sonora-debug-apk-<run_number>`.
-  - `publish-release` (`needs: [build-debug]`): crea automáticamente una etiqueta única `v<versionName>-build.<run_number>` sobre el commit actualizado (sin sobrescribir Releases existentes) y publica una **GitHub Release visible y sin borrador** (`draft: false`, `prerelease: false`, `make_latest: "true"`) con **`Sonora-debug.apk`** y **`SonoraSystem-debug.apk`** adjuntos directamente en **Releases**, verificándolo después con `gh release view`.
+  - `build-debug`: restaura `debug.keystore` (`DEBUG_KEYSTORE_BASE64` opcional → `debug.keystore.base64` del repo → `keytool`), ejecuta las pruebas unitarias (`:sonora-contract:testDebugUnitTest :sonora-system:testDebugUnitTest :app:testDebugUnitTest`), compila `./gradlew :app:bundleSonoraSystemDebugAsset :app:assembleDebug`, verifica `BuildConfig.DEBUG = false`, ausencia de `android:debuggable="true"` y presencia de `assets/Assistant Sonora/SonoraSystem.apk` dentro de `Sonora-debug.apk`, empaqueta ambas APKs en **`Sonora-Apps-debug.zip`** (con comprobación de integridad) y guarda el artefacto `Sonora-debug-apk-<run_number>`.
+  - `publish-release` (`needs: [build-debug]`): crea automáticamente una etiqueta única `v<versionName>-build.<run_number>` sobre el commit actualizado (sin sobrescribir Releases existentes), genera las notas de lanzamiento combinando la sección correspondiente de **`CHANGELOG.md`** y los commits nuevos desde la publicación anterior, y publica una **GitHub Release visible y sin borrador** (`draft: false`, `prerelease: false`, `make_latest: "true"`) con **`Sonora-debug.apk`**, **`SonoraSystem-debug.apk`** y **`Sonora-Apps-debug.zip`** adjuntos directamente en **Releases**, verificando además después con `gh release view` que el texto de novedades y los tres archivos estén presentes.
 
 ## 2. Publicación por etiqueta de versión (`.github/workflows/release.yml`)
 - **Activación:** al publicar una etiqueta Git `v*` (por ejemplo: `v1.0.0`, `v1.0.1`).
-- **Comportamiento:** compila y publica los mismos APK Debug no depurables en GitHub Releases usando la etiqueta exacta `vX.Y.Z` (validando coherencia con `versionName` y `versionCode` en `app/build.gradle.kts`).
+- **Comportamiento:** compila y publica los mismos APK Debug no depurables en GitHub Releases usando la etiqueta exacta `vX.Y.Z` (validando coherencia con `versionName` y `versionCode` en `app/build.gradle.kts`), incluyendo automáticamente las novedades desde **`CHANGELOG.md`** y los commits desde la versión anterior.
+
+## Cómo escribir las novedades de cada versión
+- Antes de publicar una nueva actualización, añade una sección `## [X.Y.Z]` en la parte superior de **`CHANGELOG.md`** describiendo cada novedad. Ambos workflows la copian automáticamente al cuerpo del lanzamiento junto con la lista de commits incluidos.
 
 ## Secreto opcional para firma Debug estable
 

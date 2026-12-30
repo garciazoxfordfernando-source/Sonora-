@@ -139,7 +139,7 @@ enum class VisualizerColorMode(
   val subtitle: String,
 ) {
   ORIGINAL("Colores originales", "Paleta clásica del efecto o sincronizada"),
-  MUSICAL_RAINBOW("Arcoíris Musical", "Paleta limitada vinculada al análisis de audio");
+  MUSICAL_RAINBOW("Arcoíris Musical", "Colores reales de la portada o vídeo sincronizados al ritmo");
 
   companion object {
     fun fromStorageKey(raw: String?): VisualizerColorMode {

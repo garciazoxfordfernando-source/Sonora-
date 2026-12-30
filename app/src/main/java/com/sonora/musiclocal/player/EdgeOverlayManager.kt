@@ -332,6 +332,7 @@ class EdgeOverlayManager @Inject constructor(
     _selectedEffect.value = effect
     val cfg = effectConfigurationRepository.getFor(effect)
     overlayView?.setEffectAndConfig(effect, cfg, snapImmediately = false)
+    refreshPaletteAsync()
     scope.launch { settingsRepository.setSelectedVisualizerEffect(effect) }
   }
 
@@ -356,7 +357,10 @@ class EdgeOverlayManager @Inject constructor(
 
   private fun refreshPaletteAsync() {
     val view = overlayView
-    if (!musicSyncEnabled) {
+    val activeConfig = effectConfigurationRepository.getFor(_selectedEffect.value)
+    val needsCoverPalette =
+      musicSyncEnabled || activeConfig.colorMode == com.sonora.musiclocal.domain.model.VisualizerColorMode.MUSICAL_RAINBOW
+    if (!needsCoverPalette) {
       view?.setPaletteState(syncEnabled = false, coverPalette = EdgeVisualPalette.NormalEffect)
       return
     }

@@ -256,37 +256,56 @@ fun SonoraApp(
       }
     }
 
+  val isSelectedRainbowActive =
+    (effectConfigurations[selectedVisualizerEffect]?.colorMode
+      == com.sonora.musiclocal.domain.model.VisualizerColorMode.MUSICAL_RAINBOW)
+  var effectToConfigure by remember { mutableStateOf<VisualizerEffect?>(null) }
+  val isConfigSheetRainbowActive =
+    effectToConfigure?.let { fx ->
+      effectConfigurations[fx]?.colorMode == com.sonora.musiclocal.domain.model.VisualizerColorMode.MUSICAL_RAINBOW
+    } == true
+
   val currentArtUri = playbackState.currentSong?.albumArtUri
   var coverPalette by remember { mutableStateOf(EdgeVisualPalette.DefaultSonoraSync) }
-  LaunchedEffect(currentArtUri, musicSyncEnabled) {
-    if (musicSyncEnabled) {
+  LaunchedEffect(currentArtUri, musicSyncEnabled, isSelectedRainbowActive, isConfigSheetRainbowActive) {
+    if (musicSyncEnabled || isSelectedRainbowActive || isConfigSheetRainbowActive) {
       coverPalette = CoverPaletteExtractor.extractForUri(context, currentArtUri)
     }
   }
   val activeSyncPalette =
-    if (musicSyncEnabled) coverPalette else EdgeVisualPalette.defaultForEffect(selectedVisualizerEffect)
+    if (musicSyncEnabled || isSelectedRainbowActive) coverPalette
+    else EdgeVisualPalette.defaultForEffect(selectedVisualizerEffect)
 
   val blendedVideoOverridePalette =
     when {
       isSonoraSystemAvailable && systemVideoSession.isPlaying && systemVideoSession.isRecognizedMusicVideo &&
-        musicVisualizationSettings.videoColorSyncEnabled && systemVideoSession.remotePalette != null -> {
-        VideoColorSyncMath.blendPalette(
-          originalPalette = activeSyncPalette,
-          videoPalette = systemVideoSession.remotePalette!!,
-          adaptationIntensity = musicVisualizationSettings.colorAdaptationIntensity,
-        )
+        (musicVisualizationSettings.videoColorSyncEnabled || isSelectedRainbowActive) &&
+        systemVideoSession.remotePalette != null -> {
+        if (isSelectedRainbowActive) {
+          systemVideoSession.remotePalette!!
+        } else {
+          VideoColorSyncMath.blendPalette(
+            originalPalette = activeSyncPalette,
+            videoPalette = systemVideoSession.remotePalette!!,
+            adaptationIntensity = musicVisualizationSettings.colorAdaptationIntensity,
+          )
+        }
       }
       isSonoraSystemAvailable &&
         activeVideo != null &&
         activeVideo!!.isRecognizedMusicVideo &&
         musicVisualizationSettings.musicVideosEnabled &&
-        musicVisualizationSettings.videoColorSyncEnabled &&
+        (musicVisualizationSettings.videoColorSyncEnabled || isSelectedRainbowActive) &&
         videoColorPalette != null -> {
-        VideoColorSyncMath.blendPalette(
-          originalPalette = activeSyncPalette,
-          videoPalette = videoColorPalette!!,
-          adaptationIntensity = musicVisualizationSettings.colorAdaptationIntensity,
-        )
+        if (isSelectedRainbowActive) {
+          videoColorPalette!!
+        } else {
+          VideoColorSyncMath.blendPalette(
+            originalPalette = activeSyncPalette,
+            videoPalette = videoColorPalette!!,
+            adaptationIntensity = musicVisualizationSettings.colorAdaptationIntensity,
+          )
+        }
       }
       else -> null
     }
@@ -308,7 +327,6 @@ fun SonoraApp(
   var playlistToRename by remember { mutableStateOf<Playlist?>(null) }
   var songForPlaylist by remember { mutableStateOf<Song?>(null) }
   var songMenuTarget by remember { mutableStateOf<SongMenuTarget?>(null) }
-  var effectToConfigure by remember { mutableStateOf<VisualizerEffect?>(null) }
 
   SonoraTheme(
     themeMode = themeMode,
@@ -645,6 +663,7 @@ fun SonoraApp(
               onManualClassify = { target ->
                 playerViewModel.manualClassifyVideo(video.uri, target)
               },
+              isMusicalRainbowActive = isSelectedRainbowActive,
             )
           }
         }
@@ -689,12 +708,19 @@ fun SonoraApp(
       effectToConfigure?.let { targetEffect ->
         val targetConfig =
           effectConfigurations[targetEffect] ?: EffectConfiguration.defaultFor(targetEffect)
+        val sheetSourcePalette =
+          blendedVideoOverridePalette
+            ?: if (targetConfig.colorMode == com.sonora.musiclocal.domain.model.VisualizerColorMode.MUSICAL_RAINBOW) {
+              coverPalette
+            } else {
+              activeSyncPalette
+            }
         EffectConfigSheet(
           effect = targetEffect,
           config = targetConfig,
           isPlaying = playbackState.isPlaying || (isSonoraSystemAvailable && systemVideoSession.isPlaying),
           syncEnabled = musicSyncEnabled,
-          activePalette = activeSyncPalette,
+          activePalette = sheetSourcePalette,
           lightingSettings = musicVisualizationSettings,
           onToggleFeature = { feature ->
             playerViewModel.toggleEffectFeature(targetEffect, feature)

@@ -28,7 +28,13 @@ data class EdgeVisualPalette(
   val secondary: Color,
   val accent: Color,
   val glow: Color,
+  val sourceColors: List<Color> = emptyList(),
+  val hasRealSource: Boolean = false,
 ) {
+  /** Real colors extracted from the visual source (falls back strictly to primary/secondary/accent/glow). */
+  fun resolvedSwatches(): List<Color> =
+    if (sourceColors.isNotEmpty()) sourceColors else listOf(primary, secondary, accent, glow)
+
   companion object {
     /** Fixed normal colors used when Music Sync is disabled. */
     val NormalEffect =
@@ -67,8 +73,9 @@ data class EdgeVisualPalette(
 }
 
 object CoverPaletteExtractor {
-  private const val CACHE_SIZE = 24
+  private const val CACHE_SIZE = 32
   private const val SAMPLE_SIZE = 40
+  private const val MAX_SWATCHES = 6
   private const val HUE_BUCKETS = 18 // 20° per sector for smooth hue clustering
   private const val THEME_HUE_BUCKETS = 24 // 15° per sector for faithful Material You hue capture
 
@@ -395,69 +402,83 @@ object CoverPaletteExtractor {
         .sortedByDescending { weightSum[it] }
 
     if (rankedBuckets.isEmpty()) {
-      // Pure monochrome artwork: build refined cool-silver / slate harmonic palette
+      // Pure monochrome artwork: derive strictly real grayscale luminance tones from source pixels
       if (grayWeight <= 0.001f) return EdgeVisualPalette.DefaultSonoraSync
       val avg = (grayR + grayG + grayB) / (3f * grayWeight) / 255f
-      val baseLight = avg.coerceIn(0.48f, 0.78f)
+      val baseLight = avg.coerceIn(0.28f, 0.80f)
+      val darkTone = (baseLight - 0.14f).coerceIn(0.18f, 0.66f)
+      val midLow = (baseLight - 0.05f).coerceIn(0.24f, 0.74f)
+      val midHigh = (baseLight + 0.07f).coerceIn(0.36f, 0.86f)
+      val brightTone = (baseLight + 0.16f).coerceIn(0.46f, 0.92f)
+      val cPrimary = Color(baseLight, baseLight, baseLight, 1f)
+      val cSecondary = Color(darkTone, darkTone, darkTone, 1f)
+      val cAccent = Color(brightTone, brightTone, brightTone, 1f)
+      val cGlow = Color(midHigh, midHigh, midHigh, 1f)
       return EdgeVisualPalette(
-        primary = hslToColor(232f, 0.18f, baseLight),
-        secondary = hslToColor(258f, 0.22f, (baseLight - 0.08f).coerceIn(0.36f, 0.70f)),
-        accent = hslToColor(210f, 0.26f, (baseLight + 0.08f).coerceIn(0.55f, 0.85f)),
-        glow = hslToColor(240f, 0.28f, (baseLight + 0.04f).coerceIn(0.52f, 0.82f)),
+        primary = cPrimary,
+        secondary = cSecondary,
+        accent = cAccent,
+        glow = cGlow,
+        sourceColors = listOf(cPrimary, Color(midLow, midLow, midLow, 1f), cSecondary, cGlow, cAccent),
+        hasRealSource = true,
       )
     }
 
     val primaryBucket = rankedBuckets.first()
-    val primaryColor = bucketColor(primaryBucket, weightSum, rSum, gSum, bSum)
-    val primaryHsl = colorToHsl(primaryColor)
+    val primaryRaw = bucketColor(primaryBucket, weightSum, rSum, gSum, bSum)
+    val primaryHsl = colorToHsl(primaryRaw)
+    val normalizedPrimary = normalizeEdgeColor(primaryRaw, minLight = 0.36f, maxLight = 0.72f)
 
-    val secondaryBucket =
-      rankedBuckets.drop(1).firstOrNull { candidate ->
-        hueDistance(candidate, primaryBucket) >= 2
+    // Gather up to MAX_SWATCHES distinct real hue clusters directly from source pixels (zero invented hues)
+    val selectedBuckets = mutableListOf(primaryBucket)
+    for (candidate in rankedBuckets.drop(1)) {
+      if (selectedBuckets.size >= MAX_SWATCHES) break
+      val minWeightRatio = if (selectedBuckets.size < 3) 0.06f else 0.04f
+      if (weightSum[candidate] < weightSum[primaryBucket] * minWeightRatio) continue
+      val farEnough = selectedBuckets.all { chosen -> hueDistance(candidate, chosen) >= 2 }
+      if (farEnough) {
+        selectedBuckets += candidate
       }
-    val secondaryColor =
-      if (secondaryBucket != null && weightSum[secondaryBucket] >= weightSum[primaryBucket] * 0.12f) {
-        normalizeEdgeColor(bucketColor(secondaryBucket, weightSum, rSum, gSum, bSum), minLight = 0.45f, maxLight = 0.70f)
-      } else {
-        // Analogous harmonic partner (+32°)
-        hslToColor(
-          (primaryHsl[0] + 32f) % 360f,
-          (primaryHsl[1] * 0.92f).coerceIn(0.52f, 0.90f),
-          primaryHsl[2].coerceIn(0.48f, 0.68f),
-        )
-      }
+    }
 
-    val accentBucket =
-      rankedBuckets.drop(1).firstOrNull { candidate ->
-        candidate != secondaryBucket &&
-          hueDistance(candidate, primaryBucket) >= 3 &&
-          (secondaryBucket == null || hueDistance(candidate, secondaryBucket) >= 2)
-      }
-    val accentColor =
-      if (accentBucket != null && weightSum[accentBucket] >= weightSum[primaryBucket] * 0.08f) {
-        normalizeEdgeColor(bucketColor(accentBucket, weightSum, rSum, gSum, bSum), minLight = 0.54f, maxLight = 0.76f)
-      } else {
-        // Split-analogous luminous accent (-36°)
-        hslToColor(
-          (primaryHsl[0] + 324f) % 360f,
-          (primaryHsl[1] * 1.05f).coerceIn(0.58f, 0.92f),
-          (primaryHsl[2] + 0.10f).coerceIn(0.56f, 0.78f),
-        )
-      }
+    val extractedSwatches = mutableListOf<Color>()
+    for (bucket in selectedBuckets) {
+      val raw = bucketColor(bucket, weightSum, rSum, gSum, bSum)
+      extractedSwatches += normalizeEdgeColor(raw, minLight = 0.34f, maxLight = 0.76f)
+    }
 
-    val normalizedPrimary = normalizeEdgeColor(primaryColor, minLight = 0.44f, maxLight = 0.68f)
-    val glowColor =
-      hslToColor(
-        primaryHsl[0],
-        (primaryHsl[1] * 1.1f).coerceIn(0.55f, 0.95f),
-        (primaryHsl[2] + 0.14f).coerceIn(0.58f, 0.80f),
+    // If the source genuinely has only 1 chromatic cluster, create tonal variations of that EXACT hue
+    // (never shifting hue to invent colors absent from the source).
+    if (extractedSwatches.size == 1) {
+      val s = primaryHsl[1].coerceIn(0.28f, 0.92f)
+      val l = primaryHsl[2].coerceIn(0.30f, 0.70f)
+      extractedSwatches += hslToColor(primaryHsl[0], (s * 0.85f).coerceIn(0.18f, 0.90f), (l - 0.12f).coerceIn(0.22f, 0.62f))
+      extractedSwatches += hslToColor(primaryHsl[0], (s * 1.05f).coerceIn(0.28f, 0.95f), (l + 0.14f).coerceIn(0.46f, 0.82f))
+      if (grayWeight > 0.05f) {
+        val grayLum = ((grayR + grayG + grayB) / (3f * grayWeight) / 255f).coerceIn(0.30f, 0.82f)
+        extractedSwatches += Color(grayLum, grayLum, grayLum, 1f)
+      }
+    } else if (extractedSwatches.size == 2) {
+      // Pure mid-blend strictly between the 2 real extracted colors
+      extractedSwatches += Color(
+        red = (extractedSwatches[0].red + extractedSwatches[1].red) * 0.5f,
+        green = (extractedSwatches[0].green + extractedSwatches[1].green) * 0.5f,
+        blue = (extractedSwatches[0].blue + extractedSwatches[1].blue) * 0.5f,
+        alpha = 1f,
       )
+    }
+
+    val secondaryColor = extractedSwatches.getOrElse(1) { normalizedPrimary }
+    val accentColor = extractedSwatches.getOrElse(2) { secondaryColor }
+    val glowColor = extractedSwatches.maxByOrNull { it.red * 0.299f + it.green * 0.587f + it.blue * 0.114f } ?: accentColor
 
     return EdgeVisualPalette(
       primary = normalizedPrimary,
       secondary = secondaryColor,
       accent = accentColor,
       glow = glowColor,
+      sourceColors = extractedSwatches.take(MAX_SWATCHES),
+      hasRealSource = true,
     )
   }
 

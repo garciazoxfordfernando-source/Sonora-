@@ -1,5 +1,6 @@
 package com.sonora.musiclocal.ui.components
 
+import androidx.compose.ui.graphics.toArgb
 import com.sonora.musiclocal.domain.model.EffectConfiguration
 import com.sonora.musiclocal.domain.model.Equalizer3DAnimationMode
 import com.sonora.musiclocal.domain.model.MusicVisualizationSettings
@@ -7,6 +8,7 @@ import com.sonora.musiclocal.domain.model.ReactiveLightingState
 import com.sonora.musiclocal.domain.model.VisualizerEffect
 import com.sonora.musiclocal.player.analysis.MusicalFeatureState
 import com.sonora.musiclocal.player.analysis.ReactiveLightingEngine
+import com.sonora.musiclocal.ui.util.EdgeVisualPalette
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -88,16 +90,19 @@ class EffectAnimationEngine {
   private var lastImpactPeak: Float = 0f
   private var impactDirection: Float = 1f
 
-  // Audio-driven limited chromatic mode state ("Arcoíris Musical" — zero independent clock drift)
+  // Source-driven adaptive "Arcoíris Musical" state (zero hardcoded RGB, zero independent clock drift)
+  private val sourceSwatches = IntArray(MAX_SOURCE_SWATCHES)
+  var sourceSwatchCount: Int = 0
+    private set
   var musicalColorPosition: Float = 0f
     private set
-  var rainbowPrimaryArgb: Int = MUSICAL_RAINBOW_PALETTE[0]
+  var rainbowPrimaryArgb: Int = 0
     private set
-  var rainbowSecondaryArgb: Int = MUSICAL_RAINBOW_PALETTE[1]
+  var rainbowSecondaryArgb: Int = 0
     private set
-  var rainbowAccentArgb: Int = MUSICAL_RAINBOW_PALETTE[2]
+  var rainbowAccentArgb: Int = 0
     private set
-  var rainbowGlowArgb: Int = MUSICAL_RAINBOW_PALETTE[3]
+  var rainbowGlowArgb: Int = 0
     private set
 
   // Continuous audio-reactive ocean wave propagation state for 3D Equalizer ("Ola de mar")
@@ -118,28 +123,21 @@ class EffectAnimationEngine {
     const val TRAIL_SAMPLES = 36
     const val PILLAR_GROUP_COUNT = 16
     const val OCEAN_WAVE_SAMPLES = 24
+    const val MAX_SOURCE_SWATCHES = 6
 
     /**
-     * Curated limited palette of 4 harmonious musical colors (indigo → violet → cyan → electric blue).
-     * Intentionally avoids a conventional full RGB spectrum rainbow.
+     * Smoothly samples strictly within [palette] (indices `0 until count`) using cosine ease.
+     * Never introduces colors outside the extracted source palette.
      */
-    val MUSICAL_RAINBOW_PALETTE: IntArray =
-      intArrayOf(
-        0xFF5B4BDB.toInt(), // Índigo armónico
-        0xFFB84DE8.toInt(), // Violeta magenta
-        0xFF28C6E8.toInt(), // Cian cristalino
-        0xFF4F8BFF.toInt(), // Azul eléctrico suave
-      )
-
-    fun sampleMusicalRainbowRgb(positionRaw: Float): Int {
-      val palette = MUSICAL_RAINBOW_PALETTE
-      val count = palette.size
+    fun sampleFromPalette(palette: IntArray, count: Int, positionRaw: Float): Int {
+      val safeCount = count.coerceIn(0, palette.size)
+      if (safeCount == 0) return 0
+      if (safeCount == 1) return palette[0]
       val wrapped = ((positionRaw % 1f) + 1f) % 1f
-      val scaled = wrapped * count
-      val idx0 = scaled.toInt().coerceIn(0, count - 1)
-      val idx1 = (idx0 + 1) % count
+      val scaled = wrapped * safeCount
+      val idx0 = scaled.toInt().coerceIn(0, safeCount - 1)
+      val idx1 = (idx0 + 1) % safeCount
       val frac = (scaled - idx0).coerceIn(0f, 1f)
-      // Cosine ease for silky, flicker-free transitions between neighboring colors
       val smooth = ((1.0 - cos(frac * PI)) * 0.5).toFloat()
       return blendRgb(palette[idx0], palette[idx1], smooth)
     }
@@ -261,6 +259,52 @@ class EffectAnimationEngine {
       activeEffect = next
       effectTransitionProgress = 0f
     }
+  }
+
+  /**
+   * Registers the real colors extracted from the current media source (album artwork or video frame)
+   * without allocating heap arrays per frame.
+   */
+  fun setSourcePalette(palette: EdgeVisualPalette, snapIfEmpty: Boolean = true) {
+    val colors = palette.resolvedSwatches()
+    val count = minOf(colors.size, MAX_SOURCE_SWATCHES)
+    if (count == 0) return
+    var changed = count != sourceSwatchCount
+    for (i in 0 until count) {
+      val argb = colors[i].toArgb()
+      if (sourceSwatches[i] != argb) {
+        sourceSwatches[i] = argb
+        changed = true
+      }
+    }
+    val wasEmpty = sourceSwatchCount == 0
+    sourceSwatchCount = count
+    if (snapIfEmpty && wasEmpty && changed) {
+      snapRainbowToSource()
+    }
+  }
+
+  fun setSourcePaletteArgb(primaryArgb: Int, secondaryArgb: Int, accentArgb: Int, glowArgb: Int) {
+    val wasEmpty = sourceSwatchCount == 0
+    sourceSwatches[0] = primaryArgb
+    sourceSwatches[1] = secondaryArgb
+    sourceSwatches[2] = accentArgb
+    sourceSwatches[3] = glowArgb
+    sourceSwatchCount = 4
+    if (wasEmpty) {
+      snapRainbowToSource()
+    }
+  }
+
+  fun sourceSwatchAt(index: Int): Int =
+    if (index in 0 until sourceSwatchCount) sourceSwatches[index] else 0
+
+  private fun snapRainbowToSource() {
+    if (sourceSwatchCount <= 0) return
+    rainbowPrimaryArgb = sampleFromPalette(sourceSwatches, sourceSwatchCount, musicalColorPosition)
+    rainbowSecondaryArgb = sampleFromPalette(sourceSwatches, sourceSwatchCount, musicalColorPosition + 0.25f)
+    rainbowAccentArgb = sampleFromPalette(sourceSwatches, sourceSwatchCount, musicalColorPosition + 0.50f)
+    rainbowGlowArgb = sampleFromPalette(sourceSwatches, sourceSwatchCount, musicalColorPosition + 0.75f)
   }
 
   fun step(
@@ -395,23 +439,25 @@ class EffectAnimationEngine {
       oceanWaveBuffer[oceanWaveHead] = impulse
     }
 
-    // Advance "Arcoíris Musical" palette strictly from audio features (freezes when silent/paused)
-    if (effectivePlaying || isPreviewFallbackWhenPaused) {
+    // Advance adaptive "Arcoíris Musical" strictly within the extracted visual source palette.
+    // Freezes completely during silence/pause; never injects arbitrary RGB colors or full spectrum.
+    if (sourceSwatchCount > 0 && (effectivePlaying || isPreviewFallbackWhenPaused)) {
       val audioDrive =
         smBass * 0.20f + smMid * 0.22f + smHigh * 0.18f + smMelody * 0.30f +
           smRhythm * 0.24f + smImpact * 0.38f + smTransition * 0.45f + smEnergy * 0.18f
       if (audioDrive > 0.01f) {
         musicalColorPosition =
-          ((musicalColorPosition + dt * audioDrive * 0.42f * speedScale) % 1f + 1f) % 1f
+          ((musicalColorPosition + dt * audioDrive * 0.44f * speedScale) % 1f + 1f) % 1f
       }
       val pitchBias = (smMelodyPitch - 0.5f) * 0.16f
       val targetPos = ((musicalColorPosition + pitchBias) % 1f + 1f) % 1f
-      val pTarget = sampleMusicalRainbowRgb(targetPos)
-      val sTarget = sampleMusicalRainbowRgb(targetPos + 0.24f)
-      val aTarget = sampleMusicalRainbowRgb(targetPos + 0.48f)
-      val gLift = (0.12f + smHigh * 0.20f + smImpact * 0.18f).coerceIn(0.10f, 0.44f)
-      val gTarget = blendRgb(sampleMusicalRainbowRgb(targetPos + 0.14f), 0xFFFFFFFF.toInt(), gLift)
-      val colorRate = (dt * (4.5f + smTransition * 4.0f)).coerceIn(0.03f, 0.26f)
+      val spread = if (sourceSwatchCount >= 3) 1f / sourceSwatchCount.toFloat() else 0.34f
+      val pTarget = sampleFromPalette(sourceSwatches, sourceSwatchCount, targetPos)
+      val sTarget = sampleFromPalette(sourceSwatches, sourceSwatchCount, targetPos + spread)
+      val aTarget = sampleFromPalette(sourceSwatches, sourceSwatchCount, targetPos + spread * 2f)
+      val glowOffset = spread * (0.5f + smHigh * 0.5f)
+      val gTarget = sampleFromPalette(sourceSwatches, sourceSwatchCount, targetPos + glowOffset)
+      val colorRate = (dt * (4.2f + smTransition * 3.8f)).coerceIn(0.03f, 0.26f)
       rainbowPrimaryArgb = blendRgb(rainbowPrimaryArgb, pTarget, colorRate)
       rainbowSecondaryArgb = blendRgb(rainbowSecondaryArgb, sTarget, colorRate)
       rainbowAccentArgb = blendRgb(rainbowAccentArgb, aTarget, colorRate)
