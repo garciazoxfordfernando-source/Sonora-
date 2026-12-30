@@ -18,7 +18,7 @@ El repositorio incluye **dos workflows independientes**:
   1. La etiqueta cumple `vX.Y.Z` y **no** existe ya un Release con esa etiqueta.
   2. La etiqueta coincide exactamente con `versionName` en `app/build.gradle.kts` (`v1.0.0` ↔ `versionName = "1.0.0"`) y `versionCode >= 1`.
   3. Existen los secretos de firma Release de producción (`STORE_PASSWORD`, `KEY_PASSWORD` y `RELEASE_KEYSTORE_BASE64` o `my-upload-key.jks`).
-- **Salida:** compila ambos APK (`isDebuggable = false`), los sube como artefactos separados y publica el GitHub Release con **`Sonora-debug.apk`** y **`Sonora-release.apk`**. Si cualquier paso falla, **no** se publica ningún Release incompleto.
+- **Salida:** compila ambos APK (`isDebuggable = false`) y crea automáticamente una publicación oficial visible en **GitHub Releases** (`draft: false`, `prerelease: false`) con **`Sonora-debug.apk`** y **`Sonora-release.apk`** adjuntos directamente en **Releases** (no como borradores ni artefactos de Actions). Además verifica tras publicar que ambos archivos estén adjuntos. Si cualquier paso falla, **no** se publica ningún Release incompleto.
 
 ## GitHub Secrets requeridos para Release de producción
 

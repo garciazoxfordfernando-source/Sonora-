@@ -163,40 +163,52 @@ jobs:
           test -s dist/Sonora-release.apk
           ls -lh dist/
 
-      - name: Subir artefacto Debug APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: Sonora-debug-apk-${{ steps.version_check.outputs.tag }}
-          path: dist/Sonora-debug.apk
-          if-no-files-found: error
-
-      - name: Subir artefacto Release APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: Sonora-release-apk-${{ steps.version_check.outputs.tag }}
-          path: dist/Sonora-release.apk
-          if-no-files-found: error
-
-      - name: Publicar GitHub Release automáticamente
+      - name: Publicar GitHub Release automáticamente (visible, sin borrador)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version_check.outputs.tag }}
           name: Sonora ${{ steps.version_check.outputs.tag }}
+          draft: false
+          prerelease: false
           fail_on_unmatched_files: true
-          make_latest: true
+          make_latest: "true"
           body: |
             ## Sonora ${{ steps.version_check.outputs.tag }}
 
-            - **versionName:** `${{ steps.version_check.outputs.version_name }}`
-            - **versionCode:** `${{ steps.version_check.outputs.version_code }}`
+            - **Versión (`versionName`):** `${{ steps.version_check.outputs.version_name }}`
+            - **Código de versión (`versionCode`):** `${{ steps.version_check.outputs.version_code }}`
             - **Commit:** `${{ github.sha }}`
 
-            ### Archivos adjuntos
+            ### Archivos adjuntos en Releases
             - **`Sonora-debug.apk`**: compilación Debug (`isDebuggable = false`) con `SonoraSystem.apk` integrado.
             - **`Sonora-release.apk`**: compilación Release firmada de producción (`isDebuggable = false`) con `SonoraSystem.apk` Release integrado.
           files: |
             dist/Sonora-debug.apk
             dist/Sonora-release.apk
+
+      - name: Verificar que la Release quedó publicada con ambos APK adjuntos
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version_check.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --json isDraft,isPrerelease,assets > "${RUNNER_TEMP}/release_check.json"
+          python3 - <<'PY'
+          import json, os, sys
+          path = os.path.join(os.environ["RUNNER_TEMP"], "release_check.json")
+          with open(path, "r", encoding="utf-8") as f:
+              data = json.load(f)
+          if data.get("isDraft") is not False:
+              sys.exit("ERROR: La Release quedó como borrador.")
+          if data.get("isPrerelease") is not False:
+              sys.exit("ERROR: La Release quedó marcada como prerelease.")
+          names = {a.get("name") for a in data.get("assets", [])}
+          required = {"Sonora-debug.apk", "Sonora-release.apk"}
+          missing = required - names
+          if missing:
+              sys.exit(f"ERROR: Faltan archivos adjuntos en la Release: {sorted(missing)}")
+          print("Release publicada OK con assets:", sorted(names))
+          PY
 
       - name: Limpiar keystore temporal
         if: always()
