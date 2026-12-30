@@ -7,9 +7,13 @@ import android.os.Bundle
 import android.view.TextureView
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import com.sonora.musiclocal.data.local.preferences.AudioEnhancementSettings
+import com.sonora.musiclocal.data.local.preferences.MediaContinuityState
+import com.sonora.musiclocal.data.local.preferences.PreferencesDataStore
 import com.sonora.musiclocal.domain.model.MusicVideoItem
 import com.sonora.musiclocal.domain.model.PlaybackState
 import com.sonora.musiclocal.domain.model.RepeatMode
@@ -18,6 +22,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.PI
+import kotlin.math.sin
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -39,9 +45,13 @@ class PlaybackController @Inject constructor(
   @ApplicationContext private val context: Context,
   private val sleepTimerManager: SleepTimerManager,
   private val audioSessionHolder: AudioSessionHolder,
+  private val preferencesDataStore: PreferencesDataStore,
+  private val sonoraAudioProcessor: SonoraAudioProcessor,
 ) {
   companion object {
     private const val EXTRA_SONG_ID = "sonora_song_id"
+    private const val CONTINUITY_SAVE_INTERVAL_MS = 5_000L
+    private const val MAX_PERSISTED_QUEUE_IDS = 120
   }
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -53,6 +63,11 @@ class PlaybackController @Inject constructor(
   private var connectingJob: Job? = null
   private var progressJob: Job? = null
   private var attachedTextureView: TextureView? = null
+  private var lastContinuitySavedAtMs = 0L
+  private var lastContinuitySavedPosMs = -1L
+
+  private val _enhancementSettings = MutableStateFlow(AudioEnhancementSettings())
+  val enhancementSettings: StateFlow<AudioEnhancementSettings> = _enhancementSettings.asStateFlow()
 
   private val _activeVideo = MutableStateFlow<MusicVideoItem?>(null)
   val activeVideo: StateFlow<MusicVideoItem?> = _activeVideo.asStateFlow()
@@ -73,15 +88,31 @@ class PlaybackController @Inject constructor(
     object : Player.Listener {
       override fun onIsPlayingChanged(isPlaying: Boolean) {
         syncStateFromPlayer()
-        if (isPlaying) startProgressPolling() else stopProgressPolling()
+        if (isPlaying) {
+          startProgressPolling()
+        } else {
+          stopProgressPolling()
+          sonoraAudioProcessor.setEnhancementGains(
+            normalizationGain = currentNormalizationGain(),
+            crossfadeGain = 1.0f,
+          )
+          persistContinuityIfNeeded(force = true)
+        }
       }
 
       override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
         syncStateFromPlayer()
+        persistContinuityIfNeeded(force = true)
       }
 
       override fun onPlaybackStateChanged(playbackState: Int) {
         syncStateFromPlayer()
+        if (playbackState == Player.STATE_ENDED) {
+          sonoraAudioProcessor.setEnhancementGains(
+            normalizationGain = currentNormalizationGain(),
+            crossfadeGain = 1.0f,
+          )
+        }
       }
 
       override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
@@ -98,6 +129,12 @@ class PlaybackController @Inject constructor(
     }
 
   init {
+    scope.launch {
+      preferencesDataStore.audioEnhancementSettingsFlow.collect { settings ->
+        _enhancementSettings.value = settings
+        applyEnhancementToController(settings)
+      }
+    }
     ensureConnected()
   }
 
@@ -131,6 +168,7 @@ class PlaybackController @Inject constructor(
       controller = built
       built.addListener(listener)
       attachedTextureView?.let { view -> built.setVideoTextureView(view) }
+      applyEnhancementToController(_enhancementSettings.value)
       syncStateFromPlayer()
       if (built.isPlaying) startProgressPolling()
     }
@@ -375,6 +413,7 @@ class PlaybackController @Inject constructor(
       val mc = awaitController()
       mc.seekTo(positionMs.coerceAtLeast(0L))
       syncStateFromPlayer()
+      persistContinuityIfNeeded(force = true)
     }
   }
 
@@ -434,6 +473,113 @@ class PlaybackController @Inject constructor(
     sleepTimerManager.cancel()
   }
 
+  fun updateEnhancementSettings(settings: AudioEnhancementSettings) {
+    val clamped = settings.clamped()
+    _enhancementSettings.value = clamped
+    applyEnhancementToController(clamped)
+    scope.launch {
+      preferencesDataStore.setAudioEnhancementSettings(clamped)
+    }
+  }
+
+  fun setPlaybackSpeed(speed: Float) {
+    updateEnhancementSettings(_enhancementSettings.value.copy(playbackSpeed = speed))
+  }
+
+  fun setGaplessEnabled(enabled: Boolean) {
+    updateEnhancementSettings(_enhancementSettings.value.copy(gaplessEnabled = enabled))
+  }
+
+  fun setNormalizationEnabled(enabled: Boolean) {
+    updateEnhancementSettings(_enhancementSettings.value.copy(normalizationEnabled = enabled))
+  }
+
+  fun setCrossfadeMs(crossfadeMs: Int) {
+    updateEnhancementSettings(_enhancementSettings.value.copy(crossfadeMs = crossfadeMs))
+  }
+
+  fun restoreLastSessionPaused(songs: List<Song>, continuity: MediaContinuityState) {
+    if (!continuity.hasResumableTrack || songs.isEmpty()) return
+    val byId = songs.associateBy { it.id }
+    val queueIds = continuity.queueIds()
+    val resolvedQueue =
+      if (queueIds.isNotEmpty()) queueIds.mapNotNull { byId[it] }
+      else emptyList()
+    val finalQueue =
+      if (resolvedQueue.isNotEmpty()) resolvedQueue
+      else listOfNotNull(byId[continuity.lastSongId])
+    if (finalQueue.isEmpty()) return
+    val startIdx = finalQueue.indexOfFirst { it.id == continuity.lastSongId }.coerceAtLeast(0)
+    finalQueue.forEach { songRegistry[it.id.toString()] = it }
+    scope.launch {
+      val mc = awaitController()
+      if (mc.mediaItemCount > 0 || mc.isPlaying) return@launch
+      mc.setMediaItems(finalQueue.map { it.toMediaItem() }, startIdx, continuity.lastPositionMs.coerceAtLeast(0L))
+      mc.prepare()
+      mc.pause()
+      syncStateFromPlayer()
+    }
+  }
+
+  private fun applyEnhancementToController(settings: AudioEnhancementSettings) {
+    val mc = controller
+    if (mc != null) {
+      mc.playbackParameters = PlaybackParameters(settings.playbackSpeed.coerceIn(0.5f, 2.0f))
+    }
+    sonoraAudioProcessor.setEnhancementGains(
+      normalizationGain = currentNormalizationGain(settings),
+      crossfadeGain = 1.0f,
+    )
+  }
+
+  private fun currentNormalizationGain(
+    settings: AudioEnhancementSettings = _enhancementSettings.value,
+  ): Float = if (settings.normalizationEnabled) 0.92f else 1.0f
+
+  private fun computeCrossfadeGain(positionMs: Long, durationMs: Long, crossfadeMs: Int): Float {
+    if (crossfadeMs <= 0 || durationMs <= crossfadeMs * 2L) return 1.0f
+    val halfAngle = (PI * 0.5).toFloat()
+    return when {
+      positionMs < crossfadeMs -> {
+        val t = (positionMs.toFloat() / crossfadeMs.toFloat()).coerceIn(0f, 1f)
+        sin(t * halfAngle).coerceIn(0.05f, 1.0f)
+      }
+      durationMs - positionMs < crossfadeMs -> {
+        val remaining = (durationMs - positionMs).coerceAtLeast(0L)
+        val t = (remaining.toFloat() / crossfadeMs.toFloat()).coerceIn(0f, 1f)
+        sin(t * halfAngle).coerceIn(0.05f, 1.0f)
+      }
+      else -> 1.0f
+    }
+  }
+
+  private fun persistContinuityIfNeeded(force: Boolean) {
+    val state = _coreState.value
+    val song = state.currentSong ?: return
+    if (_activeVideo.value != null) return
+    val now = System.currentTimeMillis()
+    val pos = state.positionMs.coerceAtLeast(0L)
+    if (!force && (now - lastContinuitySavedAtMs) < CONTINUITY_SAVE_INTERVAL_MS && kotlin.math.abs(pos - lastContinuitySavedPosMs) < 1_500L) {
+      return
+    }
+    lastContinuitySavedAtMs = now
+    lastContinuitySavedPosMs = pos
+    val queueCsv =
+      state.queue.take(MAX_PERSISTED_QUEUE_IDS).joinToString(",") { it.id.toString() }
+    scope.launch(Dispatchers.IO) {
+      preferencesDataStore.saveMediaContinuity(
+        MediaContinuityState(
+          lastSongId = song.id,
+          lastSongUri = song.contentUri,
+          lastPositionMs = pos,
+          lastDurationMs = state.durationMs.coerceAtLeast(0L),
+          lastQueueIdsCsv = queueCsv,
+          updatedAtMs = now,
+        )
+      )
+    }
+  }
+
   private fun startProgressPolling() {
     if (progressJob?.isActive == true) return
     progressJob =
@@ -441,12 +587,19 @@ class PlaybackController @Inject constructor(
         while (isActive) {
           val mc = controller
           if (mc == null || !mc.isPlaying) break
+          val pos = mc.currentPosition.coerceAtLeast(0L)
+          val dur = mc.duration.takeIf { it > 0L } ?: _coreState.value.durationMs
           _coreState.update { current ->
-            current.copy(
-              positionMs = mc.currentPosition.coerceAtLeast(0L),
-              durationMs = mc.duration.takeIf { it > 0L } ?: current.durationMs,
+            current.copy(positionMs = pos, durationMs = dur)
+          }
+          val enh = _enhancementSettings.value
+          if (enh.crossfadeMs > 0 && dur > 0L) {
+            sonoraAudioProcessor.setEnhancementGains(
+              normalizationGain = currentNormalizationGain(enh),
+              crossfadeGain = computeCrossfadeGain(pos, dur, enh.crossfadeMs),
             )
           }
+          persistContinuityIfNeeded(force = false)
           delay(500L)
         }
       }

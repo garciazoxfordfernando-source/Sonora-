@@ -43,6 +43,12 @@ object SonoraSystemContract {
   const val CAPABILITY_VIDEO_PLAYER = "video_player"
   const val CAPABILITY_VIDEO_AUDIO_ANALYSIS = "video_audio_analysis"
   const val CAPABILITY_COLOR_SYNC = "color_sync"
+  const val CAPABILITY_SMART_AUDIO_INTELLIGENCE = "smart_audio_intelligence"
+  const val CAPABILITY_AUDIO_ENHANCEMENT = "audio_enhancement"
+  const val CAPABILITY_SMART_LIBRARY = "smart_library"
+  const val CAPABILITY_INTELLIGENCE_DB = "intelligence_db"
+  const val CAPABILITY_VISUALIZATION_INTELLIGENCE = "visualization_intelligence"
+  const val CAPABILITY_MEDIA_CONTINUITY = "media_continuity"
 
   val ALL_CAPABILITIES: Set<String> =
     setOf(
@@ -51,6 +57,12 @@ object SonoraSystemContract {
       CAPABILITY_VIDEO_PLAYER,
       CAPABILITY_VIDEO_AUDIO_ANALYSIS,
       CAPABILITY_COLOR_SYNC,
+      CAPABILITY_SMART_AUDIO_INTELLIGENCE,
+      CAPABILITY_AUDIO_ENHANCEMENT,
+      CAPABILITY_SMART_LIBRARY,
+      CAPABILITY_INTELLIGENCE_DB,
+      CAPABILITY_VISUALIZATION_INTELLIGENCE,
+      CAPABILITY_MEDIA_CONTINUITY,
     )
 
   /**
@@ -80,4 +92,15 @@ object SonoraSystemContract {
   const val SNAPSHOT_SEGMENTS_OFFSET = 26
   const val SNAPSHOT_SEGMENT_COUNT = 24
   const val AUDIO_SNAPSHOT_SIZE = SNAPSHOT_SEGMENTS_OFFSET + SNAPSHOT_SEGMENT_COUNT
+
+  // Extensión compatible v2: inteligencia de visualización (sin romper clientes de tamaño 50)
+  const val SNAPSHOT_IDX_RHYTHM_PATTERN = 50
+  const val SNAPSHOT_IDX_INTENSITY_DELTA = 51
+  const val SNAPSHOT_IDX_ANTICIPATION = 52
+  const val SNAPSHOT_IDX_BASS_PATTERN = 53
+  const val SNAPSHOT_IDX_MID_PATTERN = 54
+  const val SNAPSHOT_IDX_HIGH_PATTERN = 55
+  const val SNAPSHOT_IDX_SEGMENT_CODE = 56
+  const val SNAPSHOT_IDX_IS_SILENT = 57
+  const val AUDIO_SNAPSHOT_V2_SIZE = 58
 }

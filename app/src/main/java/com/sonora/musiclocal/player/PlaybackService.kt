@@ -17,8 +17,14 @@ import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.sonora.musiclocal.MainActivity
+import com.sonora.musiclocal.data.local.preferences.PreferencesDataStore
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 @OptIn(UnstableApi::class)
 @AndroidEntryPoint
@@ -28,7 +34,9 @@ class PlaybackService : MediaSessionService() {
   @Inject lateinit var sonoraAudioProcessor: SonoraAudioProcessor
   @Inject lateinit var trackAudioConfigManager: TrackAudioConfigManager
   @Inject lateinit var edgeOverlayManager: EdgeOverlayManager
+  @Inject lateinit var preferencesDataStore: PreferencesDataStore
 
+  private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private var mediaSession: MediaSession? = null
 
   private val playerListener =
@@ -129,6 +137,11 @@ class PlaybackService : MediaSessionService() {
         .build()
 
     player.addListener(playerListener)
+    serviceScope.launch {
+      preferencesDataStore.audioEnhancementSettingsFlow.collect { settings ->
+        player.pauseAtEndOfMediaItems = !settings.gaplessEnabled
+      }
+    }
     if (player.audioSessionId != C.AUDIO_SESSION_ID_UNSET && player.audioSessionId > 0) {
       audioSessionHolder.updateSessionId(player.audioSessionId)
     }
@@ -164,6 +177,7 @@ class PlaybackService : MediaSessionService() {
   }
 
   override fun onDestroy() {
+    serviceScope.cancel()
     edgeOverlayManager.onServiceDestroyed()
     trackAudioConfigManager.onActiveTrackChanged(null, null)
     audioSessionHolder.updateSessionId(C.AUDIO_SESSION_ID_UNSET)

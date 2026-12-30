@@ -41,6 +41,8 @@ class SonoraAudioProcessor @Inject constructor(
 
   @Volatile private var targetAmpLevel: Int = SongAudioConfig.DEFAULT_AMPLIFICATION_LEVEL
   @Volatile private var targetLinearGain: Float = 1.0f
+  @Volatile private var targetNormalizationGain: Float = 1.0f
+  @Volatile private var targetCrossfadeGain: Float = 1.0f
   @Volatile private var targetDistortionEnabled: Boolean = false
   @Volatile private var targetDistortionDrive: Float = 1.0f
   @Volatile private var targetDistortionWet: Float = 0.0f
@@ -82,8 +84,23 @@ class SonoraAudioProcessor @Inject constructor(
     }
   }
 
+  fun setEnhancementGains(
+    normalizationGain: Float = 1.0f,
+    crossfadeGain: Float = 1.0f,
+    immediate: Boolean = false,
+  ) {
+    targetNormalizationGain = normalizationGain.coerceIn(0.35f, 2.20f)
+    targetCrossfadeGain = crossfadeGain.coerceIn(0.0f, 1.0f)
+    if (immediate) {
+      snapPending = true
+    }
+  }
+
+  private fun effectiveTargetGain(): Float =
+    (targetLinearGain * targetNormalizationGain * targetCrossfadeGain).coerceIn(0.0f, 128.0f)
+
   fun currentConfigSnapshot(): Triple<Int, Boolean, Float> =
-    Triple(targetAmpLevel, targetDistortionEnabled, targetLinearGain)
+    Triple(targetAmpLevel, targetDistortionEnabled, effectiveTargetGain())
 
   override fun isActive(): Boolean = super.isActive() && outputAudioFormat != AudioFormat.NOT_SET
 
@@ -130,6 +147,8 @@ class SonoraAudioProcessor @Inject constructor(
     val isPureBypass =
       targetAmpLevel == 0 &&
         !targetDistortionEnabled &&
+        abs(targetNormalizationGain - 1.0f) < BYPASS_EPSILON &&
+        abs(targetCrossfadeGain - 1.0f) < BYPASS_EPSILON &&
         abs(currentGain - 1.0f) < BYPASS_EPSILON &&
         currentWet < BYPASS_EPSILON
 
@@ -183,7 +202,7 @@ class SonoraAudioProcessor @Inject constructor(
   }
 
   private fun snapStateToTargets() {
-    currentGain = targetLinearGain
+    currentGain = effectiveTargetGain()
     currentDrive = targetDistortionDrive
     currentWet = targetDistortionWet
     envelope = 0.0f
@@ -273,9 +292,10 @@ class SonoraAudioProcessor @Inject constructor(
   }
 
   private fun slewParameters() {
-    val gDiff = targetLinearGain - currentGain
+    val desiredGain = effectiveTargetGain()
+    val gDiff = desiredGain - currentGain
     currentGain =
-      if (abs(gDiff) < BYPASS_EPSILON) targetLinearGain
+      if (abs(gDiff) < BYPASS_EPSILON) desiredGain
       else currentGain + gDiff * PARAM_SLEW_ALPHA
 
     val dDiff = targetDistortionDrive - currentDrive

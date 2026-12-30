@@ -1,4 +1,4 @@
-name: Build Sonora Debug APKs (isDebuggable = false)
+name: Build & Auto-Release Sonora Debug APKs (isDebuggable = false)
 
 on:
   push:
@@ -9,6 +9,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: sonora-auto-release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build-debug:
@@ -71,6 +75,9 @@ jobs:
       - name: Dar permisos de ejecución a gradlew
         run: chmod +x ./gradlew
 
+      - name: Ejecutar pruebas unitarias obligatorias (contrato, system y app)
+        run: ./gradlew :sonora-contract:testDebugUnitTest :sonora-system:testDebugUnitTest :app:testDebugUnitTest --stacktrace
+
       - name: Compilar Sonora System y Sonora Debug (isDebuggable = false)
         run: ./gradlew :app:bundleSonoraSystemDebugAsset :app:assembleDebug --stacktrace
 
@@ -102,8 +109,104 @@ jobs:
       - name: Subir artefacto Sonora Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: Sonora-debug-apk
+          name: Sonora-debug-apk-${{ github.run_number }}
           path: |
             dist/Sonora-debug.apk
             dist/SonoraSystem-debug.apk
           if-no-files-found: error
+
+  publish-release:
+    name: Publicar automáticamente en GitHub Releases (APKs Debug)
+    needs: [build-debug]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Descargar código para leer versión y notas
+        uses: actions/checkout@v4
+
+      - name: Calcular etiqueta automática y comprobar que no exista Release
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION_NAME=$(grep -oE 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION_CODE=$(grep -oE 'versionCode\s*=\s*[0-9]+' app/build.gradle.kts | head -n1 | grep -oE '[0-9]+')
+          if [ -z "$VERSION_NAME" ] || [ -z "$VERSION_CODE" ]; then
+            echo "ERROR: No se pudo leer versionName/versionCode desde app/build.gradle.kts."
+            exit 1
+          fi
+          SHORT_SHA="${GITHUB_SHA::7}"
+          TAG="v${VERSION_NAME}-build.${GITHUB_RUN_NUMBER}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "ERROR: Ya existe un GitHub Release para la etiqueta '$TAG'. No se sobrescribirá."
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Recuperar APKs Debug no depurables
+        uses: actions/download-artifact@v4
+        with:
+          name: Sonora-debug-apk-${{ github.run_number }}
+          path: dist
+
+      - name: Verificar existencia de ambos APK antes de publicar
+        run: |
+          set -euo pipefail
+          test -s dist/Sonora-debug.apk
+          test -s dist/SonoraSystem-debug.apk
+          ls -lh dist/Sonora-debug.apk dist/SonoraSystem-debug.apk
+
+      - name: Publicar GitHub Release automáticamente (visible, sin borrador)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Sonora ${{ steps.meta.outputs.tag }}
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: true
+          make_latest: "true"
+          body: |
+            ## Sonora ${{ steps.meta.outputs.tag }}
+
+            - **Actualización automática desde:** `${{ github.ref_name }}` (`${{ steps.meta.outputs.short_sha }}`)
+            - **Versión (`versionName`):** `${{ steps.meta.outputs.version_name }}`
+            - **Código de versión (`versionCode`):** `${{ steps.meta.outputs.version_code }}`
+            - **Variante:** Debug no depurable (`isDebuggable = false`, `BuildConfig.DEBUG = false`)
+
+            ### Archivos adjuntos en Releases
+            - **`Sonora-debug.apk`**: Sonora Debug (`isDebuggable = false`) con `SonoraSystem.apk` integrado en `assets/Assistant Sonora/`.
+            - **`SonoraSystem-debug.apk`**: componente auxiliar Sonora System Debug (`isDebuggable = false`).
+          files: |
+            dist/Sonora-debug.apk
+            dist/SonoraSystem-debug.apk
+
+      - name: Verificar que la Release quedó publicada con ambos APK adjuntos
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --json isDraft,isPrerelease,assets > "${RUNNER_TEMP}/release_check.json"
+          python3 - <<'PY'
+          import json, os, sys
+          path = os.path.join(os.environ["RUNNER_TEMP"], "release_check.json")
+          with open(path, "r", encoding="utf-8") as f:
+              data = json.load(f)
+          if data.get("isDraft") is not False:
+              sys.exit("ERROR: La Release quedó como borrador.")
+          if data.get("isPrerelease") is not False:
+              sys.exit("ERROR: La Release quedó marcada como prerelease.")
+          names = {a.get("name") for a in data.get("assets", [])}
+          required = {"Sonora-debug.apk", "SonoraSystem-debug.apk"}
+          missing = required - names
+          if missing:
+              sys.exit(f"ERROR: Faltan archivos adjuntos en la Release: {sorted(missing)}")
+          print("Release publicada OK con assets:", sorted(names))
+          PY

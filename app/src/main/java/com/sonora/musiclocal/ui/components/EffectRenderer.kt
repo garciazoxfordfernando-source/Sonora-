@@ -43,6 +43,8 @@ class EffectRenderState {
   val rect = RectF()
   val pos = FloatArray(2)
   val tan = FloatArray(2)
+  var normalX: Float = 0f
+  var normalY: Float = 0f
   val colorStops = IntArray(5)
 
   var cachedW: Float = -1f
@@ -251,10 +253,11 @@ object EffectRenderer {
   /**
    * Computes the inward-pointing unit normal at distance [dist] along the clockwise perimeter path.
    */
-  private fun sampleInwardNormal(state: EffectRenderState, dist: Float): Pair<Float, Float> {
+  private fun sampleInwardNormal(state: EffectRenderState, dist: Float) {
     state.pathMeasure.getPosTan(dist, state.pos, state.tan)
-    // CW screen-space tangent (tx, ty) has inward normal (-ty, tx)
-    return -state.tan[1] to state.tan[0]
+    // CW screen-space tangent (tx, ty) has inward normal (-ty, tx) — zero allocation
+    state.normalX = -state.tan[1]
+    state.normalY = state.tan[0]
   }
 
   private fun bandOrFeatureEnergy(engine: EffectAnimationEngine, idx: Int, phaseOffset: Float = 0f): Float {
@@ -281,7 +284,9 @@ object EffectRenderer {
 
     for (i in 0 until count) {
       val d = i * step + step * 0.5f
-      val (nx, ny) = sampleInwardNormal(state, d)
+      sampleInwardNormal(state, d)
+      val nx = state.normalX
+      val ny = state.normalY
       val x0 = state.pos[0]
       val y0 = state.pos[1]
       val t = i.toFloat() / count
@@ -316,7 +321,9 @@ object EffectRenderer {
       for (i in 0..steps) {
         val frac = (i % steps).toFloat() / steps
         val d = frac * pathLen
-        val (nx, ny) = sampleInwardNormal(state, d)
+        sampleInwardNormal(state, d)
+        val nx = state.normalX
+        val ny = state.normalY
         val env = bandOrFeatureEnergy(engine, i, frac * 8f)
         val wave = (sin((frac * freq1 * PI * 2f + t * spd * dir).toDouble()).toFloat() * 0.5f + 0.5f)
         val depth = g.clampDepth((env * 0.62f + engine.smMelody * 0.24f + engine.smVocals * 0.22f + bandLum * 0.18f) * wave * (if (layer == 0) 0.94f else 0.68f))
@@ -458,10 +465,14 @@ object EffectRenderer {
       val nodeLum = if (lightingOn) engine.lighting.luminanceForBandPosition(bandPos) else 0f
       val activeDepth = g.clampDepth(e * 0.95f)
 
-      val (n0x, n0y) = sampleInwardNormal(state, d0)
+      sampleInwardNormal(state, d0)
+      val n0x = state.normalX
+      val n0y = state.normalY
       val p0x = state.pos[0]
       val p0y = state.pos[1]
-      val (n1x, n1y) = sampleInwardNormal(state, d1)
+      sampleInwardNormal(state, d1)
+      val n1x = state.normalX
+      val n1y = state.normalY
       val p1x = state.pos[0]
       val p1y = state.pos[1]
 
@@ -513,7 +524,9 @@ object EffectRenderer {
       val len = g.clampDepth((e * 0.88f + lum * 0.18f).coerceIn(0f, 1f))
       val innerLen = len * 0.54f
       val gap = g.lineStrokePx * 1.15f
-      val (nx, ny) = sampleInwardNormal(state, d)
+      sampleInwardNormal(state, d)
+      val nx = state.normalX
+      val ny = state.normalY
       val x0 = state.pos[0]
       val y0 = state.pos[1]
       val col = lerpArgb(cP, cA, bandPos)
@@ -558,7 +571,9 @@ object EffectRenderer {
       for (i in 0..steps) {
         val frac = (i % steps).toFloat() / steps
         val d = frac * pathLen
-        val (nx, ny) = sampleInwardNormal(state, d)
+        sampleInwardNormal(state, d)
+        val nx = state.normalX
+        val ny = state.normalY
         val hIdx = ((frac * EffectAnimationEngine.TRAIL_SAMPLES).toInt()).coerceIn(0, EffectAnimationEngine.TRAIL_SAMPLES - 1)
         val undulate = sin((frac * 16.0 - t * 3.8 + age * 0.45).toDouble()).toFloat() * 0.5f + 0.5f
         val depth = g.clampDepth((hist[hIdx] * (0.55f + undulate * 0.45f) + engine.smMelody * 0.16f + overallLum * 0.10f) * (0.65f + ageFade * 0.25f))
@@ -578,7 +593,9 @@ object EffectRenderer {
     for (i in 0..steps) {
       val frac = (i % steps).toFloat() / steps
       val d = frac * pathLen
-      val (nx, ny) = sampleInwardNormal(state, d)
+      sampleInwardNormal(state, d)
+      val nx = state.normalX
+      val ny = state.normalY
       val e = bandOrFeatureEnergy(engine, (frac * 24).toInt(), frac * 12f)
       val travelingWave =
         sin((frac * 22.0 - t * 5.2).toDouble()).toFloat() * 0.45f +
@@ -703,7 +720,9 @@ object EffectRenderer {
       for (i in 0..steps) {
         val frac = (i % steps).toFloat() / steps
         val d = frac * pathLen
-        val (nx, ny) = sampleInwardNormal(state, d)
+        sampleInwardNormal(state, d)
+        val nx = state.normalX
+        val ny = state.normalY
         val curtain =
           (sin((frac * 10.0 + t * spd + offset).toDouble()).toFloat() * 0.5f + 0.5f) * 0.65f +
             (cos((frac * 18.0 - t * spd * 0.6 + offset).toDouble()).toFloat() * 0.5f + 0.5f) * 0.35f
@@ -741,7 +760,9 @@ object EffectRenderer {
       state.fillPaint.color = applyAlpha(cG, sparkAlpha)
       for (s in 0 until sparks) {
         val frac = ((s.toFloat() / sparks) + t * 0.06f) % 1f
-        val (nx, ny) = sampleInwardNormal(state, frac * pathLen)
+        sampleInwardNormal(state, frac * pathLen)
+        val nx = state.normalX
+        val ny = state.normalY
         val dist = g.bandThicknessPx * (0.25f + 0.55f * (0.5f + 0.5f * sin(t * 2.5f + s * 1.9f)))
         canvas.drawCircle(state.pos[0] + nx * dist, state.pos[1] + ny * dist, g.lineStrokePx * 0.85f, state.fillPaint)
       }
@@ -764,7 +785,9 @@ object EffectRenderer {
     for (i in 0 until rays) {
       val d = i * step
       val bandPos = i.toFloat() / rays
-      val (nx, ny) = sampleInwardNormal(state, d)
+      sampleInwardNormal(state, d)
+      val nx = state.normalX
+      val ny = state.normalY
       val tx = state.tan[0]
       val ty = state.tan[1]
       val e = bandOrFeatureEnergy(engine, i, i * 0.3f)
@@ -800,7 +823,9 @@ object EffectRenderer {
     for (i in 0 until cols) {
       val d = i * step + step * 0.5f
       val bandPos = i.toFloat() / cols
-      val (nx, ny) = sampleInwardNormal(state, d)
+      sampleInwardNormal(state, d)
+      val nx = state.normalX
+      val ny = state.normalY
       val x0 = state.pos[0]
       val y0 = state.pos[1]
       val e = bandOrFeatureEnergy(engine, i, i * 0.5f)
@@ -845,7 +870,9 @@ object EffectRenderer {
       for (i in 0..steps) {
         val frac = (i % steps).toFloat() / steps
         val d = frac * pathLen
-        val (nx, ny) = sampleInwardNormal(state, d)
+        sampleInwardNormal(state, d)
+        val nx = state.normalX
+        val ny = state.normalY
         val wave = sin((frac * 12.0 + t * speed + offset).toDouble()).toFloat() * 0.5f + 0.5f
         val energyDrive = (engine.smEnergy * 0.42f + engine.smBass * 0.24f + engine.smVocals * 0.28f + engine.smMelody * 0.20f + lum * 0.22f)
         val depth = g.clampDepth((0.16f + energyDrive * 0.84f) * wave * scale)

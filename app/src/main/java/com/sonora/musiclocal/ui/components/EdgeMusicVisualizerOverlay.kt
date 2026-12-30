@@ -272,6 +272,8 @@ fun EdgeMusicVisualizerOverlay(
 
   val view = LocalView.current
   val density = LocalDensity.current
+  val cachedGeometryRef = remember { arrayOfNulls<com.sonora.musiclocal.ui.util.ScreenShapeGeometry>(1) }
+  var cachedGeoDensity by remember { androidx.compose.runtime.mutableFloatStateOf(-1f) }
 
   Canvas(
     modifier =
@@ -282,10 +284,18 @@ fun EdgeMusicVisualizerOverlay(
     @Suppress("UNUSED_EXPRESSION")
     frameTick.intValue
 
+    val existing = cachedGeometryRef[0]
     val geometry =
-      ScreenShapeManager.fromView(view).let { raw ->
-        if (raw.widthPx == size.width && raw.heightPx == size.height) raw
-        else ScreenShapeManager.compute(size.width, size.height, density.density)
+      if (existing != null && existing.widthPx == size.width && existing.heightPx == size.height && cachedGeoDensity == density.density) {
+        existing
+      } else {
+        ScreenShapeManager.fromView(view).let { raw ->
+          if (raw.widthPx == size.width && raw.heightPx == size.height) raw
+          else ScreenShapeManager.compute(size.width, size.height, density.density)
+        }.also {
+          cachedGeometryRef[0] = it
+          cachedGeoDensity = density.density
+        }
       }
     if (!geometry.isValid) return@Canvas
 

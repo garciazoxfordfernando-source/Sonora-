@@ -12,6 +12,7 @@ import android.os.IBinder
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.sonora.contract.EstimatedMusicSegment
 import com.sonora.contract.ISonoraSystemCallback
 import com.sonora.contract.ISonoraSystemService
 import com.sonora.contract.SonoraSignatureVerifier
@@ -91,7 +92,8 @@ class SonoraSystemManager(
   val statusNotice: StateFlow<String?> = _statusNotice.asStateFlow()
 
   private val snapshotLock = Any()
-  private val latestVideoSnapshot = FloatArray(SonoraSystemContract.AUDIO_SNAPSHOT_SIZE)
+  private val latestVideoSnapshot = FloatArray(SonoraSystemContract.AUDIO_SNAPSHOT_V2_SIZE)
+  private var lastSnapshotLength = 0
   private var lastSnapshotTimeMs = 0L
 
   @Volatile private var serviceBinder: ISonoraSystemService? = null
@@ -153,8 +155,13 @@ class SonoraSystemManager(
 
       override fun onAudioVisualFrame(snapshot: FloatArray?) {
         if (snapshot == null || snapshot.size < SonoraSystemContract.AUDIO_SNAPSHOT_SIZE) return
+        val copyLen = minOf(snapshot.size, latestVideoSnapshot.size)
         synchronized(snapshotLock) {
-          System.arraycopy(snapshot, 0, latestVideoSnapshot, 0, SonoraSystemContract.AUDIO_SNAPSHOT_SIZE)
+          System.arraycopy(snapshot, 0, latestVideoSnapshot, 0, copyLen)
+          if (copyLen < latestVideoSnapshot.size) {
+            latestVideoSnapshot.fill(0f, fromIndex = copyLen, toIndex = latestVideoSnapshot.size)
+          }
+          lastSnapshotLength = copyLen
           lastSnapshotTimeMs = System.currentTimeMillis()
         }
       }
@@ -482,6 +489,7 @@ class SonoraSystemManager(
   private fun clearVideoSnapshot() {
     synchronized(snapshotLock) {
       latestVideoSnapshot.fill(0f)
+      lastSnapshotLength = 0
       lastSnapshotTimeMs = 0L
     }
   }
@@ -522,8 +530,110 @@ class SonoraSystemManager(
         val srcIdx = (i * SonoraSystemContract.SNAPSHOT_SEGMENT_COUNT) / sn.coerceAtLeast(1)
         out.segments[i] = latestVideoSnapshot[SonoraSystemContract.SNAPSHOT_SEGMENTS_OFFSET + srcIdx].coerceIn(0f, 1f)
       }
+      if (lastSnapshotLength >= SonoraSystemContract.AUDIO_SNAPSHOT_V2_SIZE) {
+        out.rhythmPattern = latestVideoSnapshot[SonoraSystemContract.SNAPSHOT_IDX_RHYTHM_PATTERN].coerceIn(0f, 1f)
+        out.intensityDelta = latestVideoSnapshot[SonoraSystemContract.SNAPSHOT_IDX_INTENSITY_DELTA].coerceIn(-1f, 1f)
+        out.beatAnticipation = latestVideoSnapshot[SonoraSystemContract.SNAPSHOT_IDX_ANTICIPATION].coerceIn(0f, 1f)
+        out.bassPattern = latestVideoSnapshot[SonoraSystemContract.SNAPSHOT_IDX_BASS_PATTERN].coerceIn(0f, 1f)
+        out.midPattern = latestVideoSnapshot[SonoraSystemContract.SNAPSHOT_IDX_MID_PATTERN].coerceIn(0f, 1f)
+        out.highPattern = latestVideoSnapshot[SonoraSystemContract.SNAPSHOT_IDX_HIGH_PATTERN].coerceIn(0f, 1f)
+        out.estimatedSegment =
+          EstimatedMusicSegment.fromCode(
+            latestVideoSnapshot[SonoraSystemContract.SNAPSHOT_IDX_SEGMENT_CODE].toInt()
+          )
+      } else {
+        out.rhythmPattern = 0f
+        out.intensityDelta = 0f
+        out.beatAnticipation = 0f
+        out.bassPattern = 0f
+        out.midPattern = 0f
+        out.highPattern = 0f
+        out.estimatedSegment = EstimatedMusicSegment.UNKNOWN
+      }
     }
     return true
+  }
+
+  /**
+   * Consulta opcional de resumen inteligente en Sonora System v2.0.
+   * Devuelve `null` si no está instalado, es incompatible o está desconectado.
+   */
+  suspend fun fetchIntelligenceSummaryJson(): String? {
+    val stub = serviceBinder ?: return null
+    if (!_compatibilityReport.value.canEnableVideoFeatures) return null
+    return withContext(Dispatchers.IO) {
+      runCatching { stub.intelligenceSummaryJson }.getOrNull()
+    }
+  }
+
+  suspend fun loadVideoContinuityJson(mediaUri: String): String? {
+    val stub = serviceBinder ?: return null
+    if (!_compatibilityReport.value.canEnableVideoFeatures || mediaUri.isBlank()) return null
+    return withContext(Dispatchers.IO) {
+      runCatching { stub.getMediaContinuityJson(mediaUri) }.getOrNull()
+    }
+  }
+
+  suspend fun saveVideoContinuity(
+    mediaUri: String,
+    title: String,
+    positionMs: Long,
+    durationMs: Long,
+  ): Boolean {
+    val stub = serviceBinder ?: return false
+    if (!_compatibilityReport.value.canEnableVideoFeatures || mediaUri.isBlank()) return false
+    return withContext(Dispatchers.IO) {
+      runCatching { stub.saveMediaContinuity(mediaUri, title, positionMs, durationMs) }.getOrDefault(false)
+    }
+  }
+
+  suspend fun analyzeAudioWithSystem(
+    uriString: String,
+    title: String,
+    artist: String,
+    album: String,
+    durationMs: Long,
+    avgBass: Float,
+    avgMid: Float,
+    avgHigh: Float,
+    avgEnergy: Float,
+    tempoBpm: Float,
+    vocalRatio: Float,
+  ): String? {
+    val stub = serviceBinder ?: return null
+    if (!_compatibilityReport.value.canEnableVideoFeatures) return null
+    return withContext(Dispatchers.IO) {
+      runCatching {
+        stub.analyzeAudioMetadataJson(
+          uriString,
+          title,
+          artist,
+          album,
+          durationMs,
+          avgBass,
+          avgMid,
+          avgHigh,
+          avgEnergy,
+          tempoBpm,
+          vocalRatio,
+        )
+      }.getOrNull()
+    }
+  }
+
+  /**
+   * Inyecta un snapshot audiovisual controlado en pruebas unitarias/Robolectric.
+   * Nunca se llama desde código de producción.
+   */
+  internal fun applyVideoSnapshotForTest(snapshot: FloatArray, active: Boolean = true) {
+    val copyLen = minOf(snapshot.size, latestVideoSnapshot.size)
+    synchronized(snapshotLock) {
+      latestVideoSnapshot.fill(0f)
+      System.arraycopy(snapshot, 0, latestVideoSnapshot, 0, copyLen)
+      lastSnapshotLength = copyLen
+      lastSnapshotTimeMs = System.currentTimeMillis()
+    }
+    _videoSession.value = _videoSession.value.copy(isConnected = active, isPlaying = active)
   }
 
   /**

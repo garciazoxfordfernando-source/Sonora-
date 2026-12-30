@@ -1,5 +1,6 @@
 package com.sonora.musiclocal.player.analysis
 
+import com.sonora.contract.EstimatedMusicSegment
 import com.sonora.musiclocal.domain.model.EffectConfiguration
 import com.sonora.musiclocal.domain.model.MusicalFeature
 import com.sonora.musiclocal.domain.model.SongPhase
@@ -33,6 +34,13 @@ class MusicalFeatureState(
   var transition: Float = 0f
   var songPhase: SongPhase = SongPhase.SILENCE
   var endingFadeFactor: Float = 1f
+  var rhythmPattern: Float = 0f
+  var intensityDelta: Float = 0f
+  var beatAnticipation: Float = 0f
+  var bassPattern: Float = 0f
+  var midPattern: Float = 0f
+  var highPattern: Float = 0f
+  var estimatedSegment: EstimatedMusicSegment = EstimatedMusicSegment.UNKNOWN
   val segments: FloatArray = FloatArray(segmentCount)
   val bands: FloatArray = FloatArray(bandCount)
 
@@ -51,6 +59,13 @@ class MusicalFeatureState(
     transition = 0f
     songPhase = SongPhase.SILENCE
     endingFadeFactor = 1f
+    rhythmPattern = 0f
+    intensityDelta = 0f
+    beatAnticipation = 0f
+    bassPattern = 0f
+    midPattern = 0f
+    highPattern = 0f
+    estimatedSegment = EstimatedMusicSegment.UNKNOWN
     segments.fill(0f)
     bands.fill(0f)
   }
@@ -71,6 +86,13 @@ class MusicalFeatureState(
     transition = source.transition
     songPhase = source.songPhase
     endingFadeFactor = source.endingFadeFactor
+    rhythmPattern = source.rhythmPattern
+    intensityDelta = source.intensityDelta
+    beatAnticipation = source.beatAnticipation
+    bassPattern = source.bassPattern
+    midPattern = source.midPattern
+    highPattern = source.highPattern
+    estimatedSegment = source.estimatedSegment
     val sn = minOf(segments.size, source.segments.size)
     for (i in 0 until sn) segments[i] = source.segments[i]
     val bn = minOf(bands.size, source.bands.size)
@@ -110,6 +132,13 @@ class MusicalFeatureState(
     out.transition = if (useTransitions) (transition * g * fade).coerceIn(0f, 1f) else 0f
     out.songPhase = songPhase
     out.endingFadeFactor = fade
+    out.rhythmPattern = if (useRhythm) rhythmPattern else 0f
+    out.intensityDelta = if (useEnergy || useTransitions) intensityDelta else 0f
+    out.beatAnticipation = if (useRhythm || useTempo) beatAnticipation else 0f
+    out.bassPattern = if (useBass) bassPattern else 0f
+    out.midPattern = if (useMid) midPattern else 0f
+    out.highPattern = if (useHigh) highPattern else 0f
+    out.estimatedSegment = estimatedSegment
 
     // Derive combined overall strictly from enabled features (0f if user disabled all features)
     var sum = 0f

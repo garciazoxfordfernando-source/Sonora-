@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.sonora.musiclocal.domain.model.EffectConfiguration
@@ -21,6 +22,36 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 private val Context.sonoraDataStore: DataStore<Preferences> by preferencesDataStore(name = "sonora_settings")
+
+data class AudioEnhancementSettings(
+  val normalizationEnabled: Boolean = false,
+  val gaplessEnabled: Boolean = true,
+  val crossfadeMs: Int = 0,
+  val silenceTrimEnabled: Boolean = false,
+  val playbackSpeed: Float = 1.0f,
+) {
+  fun clamped(): AudioEnhancementSettings =
+    copy(
+      crossfadeMs = crossfadeMs.coerceIn(0, 10_000),
+      playbackSpeed = playbackSpeed.coerceIn(0.5f, 2.0f),
+    )
+}
+
+data class MediaContinuityState(
+  val lastSongId: Long? = null,
+  val lastSongUri: String = "",
+  val lastPositionMs: Long = 0L,
+  val lastDurationMs: Long = 0L,
+  val lastQueueIdsCsv: String = "",
+  val updatedAtMs: Long = 0L,
+) {
+  val hasResumableTrack: Boolean
+    get() = lastSongId != null && lastSongUri.isNotBlank() && lastPositionMs > 0L
+
+  fun queueIds(): List<Long> =
+    if (lastQueueIdsCsv.isBlank()) emptyList()
+    else lastQueueIdsCsv.split(',').mapNotNull { it.trim().toLongOrNull() }
+}
 
 @Singleton
 class PreferencesDataStore @Inject constructor(
@@ -57,6 +88,21 @@ class PreferencesDataStore @Inject constructor(
     val MV_PARTICLES_ENABLED = booleanPreferencesKey("mv_particles_enabled")
     val MV_REFLECTIONS_ENABLED = booleanPreferencesKey("mv_reflections_enabled")
     val MV_DECORATIVE_ELEMENTS_ENABLED = booleanPreferencesKey("mv_decorative_elements_enabled")
+
+    // Audio Enhancement settings (non-destructive)
+    val ENH_NORM_ENABLED = booleanPreferencesKey("enh_norm_enabled")
+    val ENH_GAPLESS_ENABLED = booleanPreferencesKey("enh_gapless_enabled")
+    val ENH_CROSSFADE_MS = intPreferencesKey("enh_crossfade_ms")
+    val ENH_SILENCE_TRIM_ENABLED = booleanPreferencesKey("enh_silence_trim_enabled")
+    val ENH_PLAYBACK_SPEED = floatPreferencesKey("enh_playback_speed")
+
+    // Media Continuity state
+    val LAST_SONG_ID = longPreferencesKey("last_song_id")
+    val LAST_SONG_URI = stringPreferencesKey("last_song_uri")
+    val LAST_POSITION_MS = longPreferencesKey("last_position_ms")
+    val LAST_DURATION_MS = longPreferencesKey("last_duration_ms")
+    val LAST_QUEUE_IDS_CSV = stringPreferencesKey("last_queue_ids_csv")
+    val LAST_CONTINUITY_UPDATED_MS = longPreferencesKey("last_continuity_updated_ms")
 
     fun effectConfigKey(effect: VisualizerEffect) =
       stringPreferencesKey("effect_config_${effect.name.lowercase()}")
@@ -219,6 +265,68 @@ class PreferencesDataStore @Inject constructor(
     context.sonoraDataStore.edit { prefs ->
       prefs[Keys.LAST_DYNAMIC_SONG_KEY] = songKey
       prefs[Keys.LAST_DYNAMIC_SEED_ARGB] = seedArgb
+    }
+  }
+
+  val audioEnhancementSettingsFlow: Flow<AudioEnhancementSettings> =
+    context.sonoraDataStore.data.map { prefs ->
+      AudioEnhancementSettings(
+        normalizationEnabled = prefs[Keys.ENH_NORM_ENABLED] ?: false,
+        gaplessEnabled = prefs[Keys.ENH_GAPLESS_ENABLED] ?: true,
+        crossfadeMs = prefs[Keys.ENH_CROSSFADE_MS] ?: 0,
+        silenceTrimEnabled = prefs[Keys.ENH_SILENCE_TRIM_ENABLED] ?: false,
+        playbackSpeed = prefs[Keys.ENH_PLAYBACK_SPEED] ?: 1.0f,
+      ).clamped()
+    }
+
+  suspend fun setAudioEnhancementSettings(settings: AudioEnhancementSettings) {
+    val s = settings.clamped()
+    context.sonoraDataStore.edit { prefs ->
+      prefs[Keys.ENH_NORM_ENABLED] = s.normalizationEnabled
+      prefs[Keys.ENH_GAPLESS_ENABLED] = s.gaplessEnabled
+      prefs[Keys.ENH_CROSSFADE_MS] = s.crossfadeMs
+      prefs[Keys.ENH_SILENCE_TRIM_ENABLED] = s.silenceTrimEnabled
+      prefs[Keys.ENH_PLAYBACK_SPEED] = s.playbackSpeed
+    }
+  }
+
+  val mediaContinuityFlow: Flow<MediaContinuityState> =
+    context.sonoraDataStore.data.map { prefs ->
+      MediaContinuityState(
+        lastSongId = prefs[Keys.LAST_SONG_ID],
+        lastSongUri = prefs[Keys.LAST_SONG_URI].orEmpty(),
+        lastPositionMs = (prefs[Keys.LAST_POSITION_MS] ?: 0L).coerceAtLeast(0L),
+        lastDurationMs = (prefs[Keys.LAST_DURATION_MS] ?: 0L).coerceAtLeast(0L),
+        lastQueueIdsCsv = prefs[Keys.LAST_QUEUE_IDS_CSV].orEmpty(),
+        updatedAtMs = prefs[Keys.LAST_CONTINUITY_UPDATED_MS] ?: 0L,
+      )
+    }
+
+  suspend fun saveMediaContinuity(state: MediaContinuityState) {
+    context.sonoraDataStore.edit { prefs ->
+      val songId = state.lastSongId
+      if (songId != null) {
+        prefs[Keys.LAST_SONG_ID] = songId
+      } else {
+        prefs.remove(Keys.LAST_SONG_ID)
+      }
+      prefs[Keys.LAST_SONG_URI] = state.lastSongUri
+      prefs[Keys.LAST_POSITION_MS] = state.lastPositionMs.coerceAtLeast(0L)
+      prefs[Keys.LAST_DURATION_MS] = state.lastDurationMs.coerceAtLeast(0L)
+      prefs[Keys.LAST_QUEUE_IDS_CSV] = state.lastQueueIdsCsv
+      prefs[Keys.LAST_CONTINUITY_UPDATED_MS] =
+        if (state.updatedAtMs > 0L) state.updatedAtMs else System.currentTimeMillis()
+    }
+  }
+
+  suspend fun clearMediaContinuity() {
+    context.sonoraDataStore.edit { prefs ->
+      prefs.remove(Keys.LAST_SONG_ID)
+      prefs.remove(Keys.LAST_SONG_URI)
+      prefs.remove(Keys.LAST_POSITION_MS)
+      prefs.remove(Keys.LAST_DURATION_MS)
+      prefs.remove(Keys.LAST_QUEUE_IDS_CSV)
+      prefs.remove(Keys.LAST_CONTINUITY_UPDATED_MS)
     }
   }
 }

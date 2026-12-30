@@ -18,4 +18,8 @@ interface ISonoraSystemService {
     void registerCallback(ISonoraSystemCallback callback);
     void unregisterCallback(ISonoraSystemCallback callback);
     boolean notifyControlCommand(String command, String argument);
+    String getIntelligenceSummaryJson();
+    String getMediaContinuityJson(String mediaUri);
+    boolean saveMediaContinuity(String mediaUri, String title, long positionMs, long durationMs);
+    String analyzeAudioMetadataJson(String uriString, String title, String artist, String album, long durationMs, float avgBass, float avgMid, float avgHigh, float avgEnergy, float tempoBpm, float vocalRatio);
 }

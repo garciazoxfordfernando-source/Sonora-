@@ -68,6 +68,9 @@ jobs:
       - name: Dar permisos de ejecución a gradlew
         run: chmod +x ./gradlew
 
+      - name: Ejecutar pruebas unitarias obligatorias (contrato, system y app)
+        run: ./gradlew :sonora-contract:testDebugUnitTest :sonora-system:testDebugUnitTest :app:testDebugUnitTest --stacktrace
+
       - name: Compilar Sonora System y Sonora Debug (isDebuggable = false)
         run: ./gradlew :app:bundleSonoraSystemDebugAsset :app:assembleDebug --stacktrace
 

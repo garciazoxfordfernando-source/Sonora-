@@ -1,5 +1,7 @@
 package com.sonora.musiclocal.player.analysis
 
+import com.sonora.contract.AudioVisualizationIntelligence
+import com.sonora.contract.EstimatedMusicSegment
 import com.sonora.musiclocal.domain.model.SongPhase
 import com.sonora.musiclocal.player.AudioVisualizerAnalyzer
 import javax.inject.Inject
@@ -33,6 +35,9 @@ class AudioAnalysisEngine @Inject constructor() {
   private val tempoEstimator = TempoEstimator()
   private val melodyAnalyzer = MelodyFeatureAnalyzer()
   private val transitionDetector = MusicalTransitionDetector()
+  private val vizIntelligence = AudioVisualizationIntelligence()
+  @Volatile private var lastPositionMsHint: Long = -1L
+  @Volatile private var lastDurationMsHint: Long = -1L
 
   private var configuredSampleRate: Int = 44_100
   private var samplesPerWindow: Int = 276
@@ -56,6 +61,13 @@ class AudioAnalysisEngine @Inject constructor() {
   @Volatile private var pubTransition: Float = 0f
   @Volatile private var pubSongPhase: SongPhase = SongPhase.SILENCE
   @Volatile private var pubEndingFade: Float = 1f
+  @Volatile private var pubRhythmPattern: Float = 0f
+  @Volatile private var pubIntensityDelta: Float = 0f
+  @Volatile private var pubAnticipation: Float = 0f
+  @Volatile private var pubBassPattern: Float = 0f
+  @Volatile private var pubMidPattern: Float = 0f
+  @Volatile private var pubHighPattern: Float = 0f
+  @Volatile private var pubEstimatedSegment: EstimatedMusicSegment = EstimatedMusicSegment.UNKNOWN
 
   private val pubBands = FloatArray(MusicalFeatureState.BAND_COUNT)
   private val pubSegments = FloatArray(SEGMENT_COUNT)
@@ -69,6 +81,8 @@ class AudioAnalysisEngine @Inject constructor() {
   }
 
   fun updateTrackProgress(positionMs: Long, durationMs: Long) {
+    lastPositionMsHint = positionMs
+    lastDurationMsHint = durationMs
     transitionDetector.updateTrackProgress(positionMs, durationMs)
   }
 
@@ -78,7 +92,10 @@ class AudioAnalysisEngine @Inject constructor() {
     vocalDetector.reset()
     melodyAnalyzer.reset()
     tempoEstimator.reset()
+    vizIntelligence.reset()
     adaptivePeak = 0.32f
+    lastPositionMsHint = -1L
+    lastDurationMsHint = -1L
   }
 
   fun feedMonoSample(sample: Float) {
@@ -142,6 +159,20 @@ class AudioAnalysisEngine @Inject constructor() {
     // 5. Transitions & song phase / genuine ending fade
     val (transition, phase, fade) = transitionDetector.update(normTotal, vocals, dtSec)
 
+    // 6. Shared visualization intelligence (rhythm repetition, intensity delta, anticipation, band patterns)
+    vizIntelligence.update(
+      bass = normBass,
+      mid = normMid,
+      high = normHigh,
+      energy = normTotal,
+      vocalActivity = vocals,
+      impact = impact,
+      tempoPhase = tempoEstimator.phase,
+      dtSecRaw = dtSec,
+      positionMs = lastPositionMsHint,
+      durationMs = lastDurationMsHint,
+    )
+
     // Directional smoothing (crisp attack, graceful release to avoid jitter)
     pubBass = smooth(pubBass, normBass, 0.44f, 0.14f)
     pubMid = smooth(pubMid, normMid, 0.40f, 0.15f)
@@ -155,9 +186,16 @@ class AudioAnalysisEngine @Inject constructor() {
     pubTempoPhase = tempoEstimator.phase
     pubMelody = melody
     pubMelodyPitch = pitchNorm
-    pubTransition = transition
+    pubTransition = maxOf(transition, vizIntelligence.transitionStrength)
     pubSongPhase = phase
     pubEndingFade = fade
+    pubRhythmPattern = vizIntelligence.rhythmPatternScore
+    pubIntensityDelta = vizIntelligence.intensityDelta
+    pubAnticipation = vizIntelligence.beatAnticipation
+    pubBassPattern = vizIntelligence.bassPatternScore
+    pubMidPattern = vizIntelligence.midPatternScore
+    pubHighPattern = vizIntelligence.highPatternScore
+    pubEstimatedSegment = vizIntelligence.estimatedSegment
 
     for (i in 0 until MusicalFeatureState.BAND_COUNT) {
       val bandGain =
@@ -199,6 +237,13 @@ class AudioAnalysisEngine @Inject constructor() {
     out.transition = pubTransition
     out.songPhase = pubSongPhase
     out.endingFadeFactor = pubEndingFade
+    out.rhythmPattern = pubRhythmPattern
+    out.intensityDelta = pubIntensityDelta
+    out.beatAnticipation = pubAnticipation
+    out.bassPattern = pubBassPattern
+    out.midPattern = pubMidPattern
+    out.highPattern = pubHighPattern
+    out.estimatedSegment = pubEstimatedSegment
 
     val bn = minOf(out.bandCount, MusicalFeatureState.BAND_COUNT)
     for (i in 0 until bn) {
@@ -232,9 +277,12 @@ class AudioAnalysisEngine @Inject constructor() {
     tempoEstimator.reset()
     melodyAnalyzer.reset()
     transitionDetector.reset()
+    vizIntelligence.reset()
     windowSampleCount = 0
     writeSegmentIndex = 0
     adaptivePeak = 0.34f
+    lastPositionMsHint = -1L
+    lastDurationMsHint = -1L
     pubBass = 0f
     pubMid = 0f
     pubHigh = 0f
@@ -250,6 +298,13 @@ class AudioAnalysisEngine @Inject constructor() {
     pubTransition = 0f
     pubSongPhase = SongPhase.SILENCE
     pubEndingFade = 1f
+    pubRhythmPattern = 0f
+    pubIntensityDelta = 0f
+    pubAnticipation = 0f
+    pubBassPattern = 0f
+    pubMidPattern = 0f
+    pubHighPattern = 0f
+    pubEstimatedSegment = EstimatedMusicSegment.UNKNOWN
     pubBands.fill(0f)
     pubSegments.fill(0f)
   }

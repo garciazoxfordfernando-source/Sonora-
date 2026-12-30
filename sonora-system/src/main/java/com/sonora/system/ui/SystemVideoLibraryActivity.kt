@@ -13,6 +13,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -44,8 +46,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,12 +58,14 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sonora.contract.SonoraSignatureVerifier
 import com.sonora.contract.SonoraSystemContract
 import com.sonora.system.BuildConfig
 import com.sonora.system.R
 import com.sonora.system.data.SystemVideoDatabase
 import com.sonora.system.data.SystemVideoEntity
+import com.sonora.system.engine.SmartMusicLibrary
 import com.sonora.system.engine.SystemVideoClassifier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -113,19 +117,17 @@ class SystemVideoLibraryActivity : ComponentActivity() {
           videosFlow = dao.observeAll(),
           onAddVideos = { uris, scope ->
             scope.launch {
-              uris.forEach { uri ->
-                runCatching {
-                  contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                  )
-                }
-                val inspected =
-                  withContext(Dispatchers.IO) {
-                    SystemVideoClassifier.inspectUri(this@SystemVideoLibraryActivity, uri)
-                  }
+              val entities =
                 withContext(Dispatchers.IO) {
-                  dao.upsert(
+                  uris.map { uri ->
+                    runCatching {
+                      contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                      )
+                    }
+                    val inspected =
+                      SystemVideoClassifier.inspectUri(this@SystemVideoLibraryActivity, uri)
                     SystemVideoEntity(
                       uri = inspected.uri,
                       displayName = inspected.displayName,
@@ -138,8 +140,10 @@ class SystemVideoLibraryActivity : ComponentActivity() {
                       reasonSummary = inspected.reasonSummary,
                       addedAtMs = System.currentTimeMillis(),
                     )
-                  )
+                  }
                 }
+              if (entities.isNotEmpty()) {
+                withContext(Dispatchers.IO) { dao.upsertAll(entities) }
               }
             }
           },
@@ -174,7 +178,7 @@ class SystemVideoLibraryActivity : ComponentActivity() {
   }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun SystemVideoLibraryScreen(
   videosFlow: kotlinx.coroutines.flow.Flow<List<SystemVideoEntity>>,
@@ -183,7 +187,8 @@ private fun SystemVideoLibraryScreen(
   onToggleClassification: (SystemVideoEntity, kotlinx.coroutines.CoroutineScope) -> Unit,
   onDeleteVideo: (SystemVideoEntity, kotlinx.coroutines.CoroutineScope) -> Unit,
 ) {
-  val videos by videosFlow.collectAsState(initial = emptyList())
+  val videos by videosFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+  val healthReport = remember(videos) { SmartMusicLibrary.analyzeLibrary(videos) }
   val scope = rememberCoroutineScope()
   val context = LocalContext.current
 
@@ -269,6 +274,42 @@ private fun SystemVideoLibraryScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
+        item(key = "smart_library_health") {
+          Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxWidth().testTag("system_library_health_banner"),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = "Biblioteca: ${healthReport.totalItems} vídeos",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+              )
+              Text(
+                text =
+                  buildString {
+                    append("${healthReport.duplicateCount} dup.")
+                    if (healthReport.unreadableOrIncomplete.isNotEmpty()) {
+                      append(" · ${healthReport.unreadableOrIncomplete.size} incompl.")
+                    }
+                  },
+                style = MaterialTheme.typography.labelSmall,
+                color =
+                  if (healthReport.duplicateCount > 0 || healthReport.unreadableOrIncomplete.isNotEmpty()) {
+                    MaterialTheme.colorScheme.tertiary
+                  } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                  },
+              )
+            }
+          }
+        }
+
         items(videos, key = { it.uri }) { video ->
           val badgeLabel =
             when (video.classification) {
@@ -276,6 +317,9 @@ private fun SystemVideoLibraryScreen(
               SystemVideoClassifier.CLASS_PROBABLE_MUSIC_VIDEO -> "Probable musical"
               else -> "Otro vídeo"
             }
+          val smartTags = remember(video.uri, video.classification, video.durationMs, video.isManualClassification) {
+            SmartMusicLibrary.generateVideoTags(video)
+          }
           Card(
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -326,9 +370,9 @@ private fun SystemVideoLibraryScreen(
                 }
               }
               Spacer(modifier = Modifier.height(8.dp))
-              Row(
+              FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
               ) {
                 AssistChip(
                   onClick = { onToggleClassification(video, scope) },
@@ -338,7 +382,22 @@ private fun SystemVideoLibraryScreen(
                   text = "${video.durationMs / 1000}s · ${Math.round(video.confidenceScore * 100)}%",
                   style = MaterialTheme.typography.labelSmall,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.align(Alignment.CenterVertically),
                 )
+                smartTags.take(2).forEach { tag ->
+                  Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f),
+                    modifier = Modifier.align(Alignment.CenterVertically),
+                  ) {
+                    Text(
+                      text = tag,
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.secondary,
+                      modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                  }
+                }
               }
             }
           }

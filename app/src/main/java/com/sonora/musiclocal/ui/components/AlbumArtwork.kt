@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Shape
@@ -23,13 +24,15 @@ fun AlbumArtwork(
 ) {
   val context = LocalContext.current
   val model =
-    ImageRequest.Builder(context)
-      .data(artworkUri?.takeIf { it.isNotBlank() })
-      .crossfade(200)
-      .placeholder(R.drawable.img_default_album)
-      .error(R.drawable.img_default_album)
-      .fallback(R.drawable.img_default_album)
-      .build()
+    remember(context, artworkUri) {
+      ImageRequest.Builder(context)
+        .data(artworkUri?.takeIf { it.isNotBlank() })
+        .crossfade(200)
+        .placeholder(R.drawable.img_default_album)
+        .error(R.drawable.img_default_album)
+        .fallback(R.drawable.img_default_album)
+        .build()
+    }
 
   AsyncImage(
     model = model,
